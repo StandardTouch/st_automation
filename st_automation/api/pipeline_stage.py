@@ -91,10 +91,10 @@ def derive_stage(f):
 	# or the candidate already answered Accepted (then flagged if the send is unverified).
 	if offer and offer.get("status") in ("Awaiting Response", "Accepted"):
 		comm = offer.get("comm_state") or "none"
-		if comm == "sent" or offer.get("status") == "Accepted":
+		if comm in ("sent", "queued") or offer.get("status") == "Accepted":
 			if offer.get("status") == "Accepted":
 				badges.append(("Accepted - ready to hire", "good"))
-				if comm != "sent":
+				if comm not in ("sent", "queued"):
 					badges.append(("Send not verified", "warn"))
 			else:
 				badges.append(("Awaiting response", "neutral"))

@@ -225,7 +225,7 @@ export function TemplateFormPage({ templateType, templateName, onBack }) {
               type="text"
               value={formData.title}
               onChange={e => setFormData({...formData, title: e.target.value})}
-              placeholder="e.g. Standard Software Engineer Onboarding"
+              placeholder={templateType === 'separation' ? 'e.g. Standard Software Engineer Separation' : 'e.g. Standard Software Engineer Onboarding'}
               className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-red focus:border-transparent text-slate-900 dark:text-white"
             />
           </div>
@@ -284,7 +284,7 @@ export function TemplateFormPage({ templateType, templateName, onBack }) {
       <div className="space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-bold text-slate-900 dark:text-white">Task Activities</h2>
-          <span className="text-sm text-slate-500 font-medium">{formData.activities.length} tasks defined</span>
+          <span className="text-sm text-slate-500 font-medium">{formData.activities.length} {formData.activities.length === 1 ? 'task' : 'tasks'} defined</span>
         </div>
         
         {formData.activities.length === 0 ? (
@@ -310,7 +310,7 @@ export function TemplateFormPage({ templateType, templateName, onBack }) {
                       type="text"
                       value={act.activity_name}
                       onChange={e => updateActivity(index, 'activity_name', e.target.value)}
-                      placeholder="e.g. Issue Laptop"
+                      placeholder="e.g. Issue / Collect Laptop"
                       className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-brand-red"
                     />
                     {templateType === 'Onboarding' && (

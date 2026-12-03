@@ -10,6 +10,13 @@ export function ThemeToggle() {
   const [dark, setDark] = useState(isDark);
 
   useEffect(() => {
+    try {
+      const saved = localStorage.getItem('st-theme');
+      if (saved === 'dark' || saved === 'light') {
+        apply(saved === 'dark', false, setDark);
+      }
+    } catch (err) { /* private mode */ }
+
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onSystem = (e) => {
       let saved = null;

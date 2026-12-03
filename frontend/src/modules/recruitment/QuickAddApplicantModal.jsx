@@ -2,11 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { UserPlus, Upload, CheckCircle2 } from 'lucide-react';
 import { Modal } from '../../components/common/Modal';
 import { Button } from '../../components/common/Button';
+import { COUNTRY_CODES } from '../../utils/countryCodes';
 
 export function QuickAddApplicantModal({ isOpen, onClose, onAdd, jobOpenings = [], isSubmitting }) {
   const EMPTY_FORM = {
     applicant_name: '',
     email_id: '',
+    country_code: '+91',
     phone_number: '',
     job_title: '',
     notes: '',
@@ -114,24 +116,40 @@ export function QuickAddApplicantModal({ isOpen, onClose, onAdd, jobOpenings = [
           </div>
 
           <div>
-            <label className="block text-sm font-bold text-gray-700 dark:text-slate-200 mb-1.5">Phone Number</label>
-            <input
-              type="tel"
-              inputMode="numeric"
-              placeholder="9876543210"
-              value={formData.phone_number}
-              onChange={(e) => setField('phone_number', e.target.value)}
-              onBlur={() => blurField('phone_number')}
-              aria-invalid={!!errors.phone_number}
-              className={inputClass('phone_number')}
-            />
+            <label htmlFor="quick-add-phone" className="block text-sm font-bold text-gray-700 dark:text-slate-200 mb-1.5">Phone Number</label>
+            <div className="flex gap-2">
+              <select
+                aria-label="Country Code"
+                value={formData.country_code}
+                onChange={(e) => setField('country_code', e.target.value)}
+                className="w-36 shrink-0 bg-gray-50 dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-2.5 py-2.5 text-sm text-brand-black dark:text-slate-50 focus:outline-none focus:border-accent"
+              >
+                {COUNTRY_CODES.map((c) => (
+                  <option key={c.code} value={c.code}>{c.label}</option>
+                ))}
+              </select>
+              <input
+                id="quick-add-phone"
+                type="tel"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={15}
+                placeholder="9876543210"
+                value={formData.phone_number}
+                onChange={(e) => setField('phone_number', e.target.value.replace(/\D/g, ''))}
+                onBlur={() => blurField('phone_number')}
+                aria-invalid={!!errors.phone_number}
+                className={inputClass('phone_number')}
+              />
+            </div>
             <FieldError name="phone_number" />
           </div>
         </div>
 
         <div>
-          <label className="block text-sm font-bold text-gray-700 dark:text-slate-200 mb-1.5">Target Job Opening *</label>
+          <label htmlFor="quick-add-job" className="block text-sm font-bold text-gray-700 dark:text-slate-200 mb-1.5">Target Job Opening *</label>
           <select
+            id="quick-add-job"
             value={formData.job_title}
             onChange={(e) => setField('job_title', e.target.value)}
             onBlur={() => blurField('job_title')}
@@ -156,6 +174,7 @@ export function QuickAddApplicantModal({ isOpen, onClose, onAdd, jobOpenings = [
             <span className="text-xs text-gray-400 mt-1">PDF, DOCX up to 5MB</span>
             <input
               type="file"
+              aria-label="Upload Resume"
               accept=".pdf,.doc,.docx"
               onChange={(e) => {
                 const file = e.target.files && e.target.files[0];

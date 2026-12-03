@@ -352,6 +352,75 @@ export function ApplicantDetailModal({
       width="max-w-4xl"
     >
       <div className="space-y-6 pb-24">
+        {/* Candidate Stage Progress Bar */}
+        {(() => {
+          const STEPS = [
+            { id: 'applied', label: 'Applied' },
+            { id: 'shortlisted', label: 'Shortlisted' },
+            { id: 'interview_scheduled', label: 'Interview' },
+            { id: 'interview_completed', label: 'Reviewed' },
+            { id: 'selected', label: 'Selected' },
+            { id: 'offer_sent', label: 'Offer Sent' },
+            { id: 'hired', label: 'Hired' },
+          ];
+          const stage = applicant.pipeline_stage || (applicant.stage === 'Accepted' ? 'selected' : applicant.stage === 'Replied' ? 'shortlisted' : 'applied');
+          const isArchived = stage === 'rejected' || stage === 'bench';
+          const activeIdx = STEPS.findIndex((s) => s.id === stage);
+          return (
+            <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl p-4 shadow-sm">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <span className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400">
+                  Pipeline Progress
+                </span>
+                {isArchived && (
+                  <Badge variant={stage === 'rejected' ? 'danger' : 'warning'}>
+                    {stage === 'rejected' ? 'Rejected' : 'Talent Pool / Bench'}
+                  </Badge>
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-1 overflow-x-auto pb-1">
+                {STEPS.map((step, idx) => {
+                  const done = !isArchived && activeIdx > idx;
+                  const current = !isArchived && activeIdx === idx;
+                  return (
+                    <React.Fragment key={step.id}>
+                      <div className="flex flex-col items-center min-w-[64px] shrink-0">
+                        <div
+                          className={`h-6 w-6 rounded-full flex items-center justify-center text-xs font-bold border transition-colors ${
+                            done
+                              ? 'bg-emerald-500 border-emerald-500 text-white'
+                              : current
+                              ? 'bg-brand-red border-brand-red text-white ring-4 ring-brand-red/15'
+                              : 'bg-gray-100 dark:bg-slate-900 border-gray-300 dark:border-slate-600 text-gray-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {done ? '✓' : idx + 1}
+                        </div>
+                        <span
+                          className={`mt-1.5 text-[11px] font-semibold text-center leading-tight ${
+                            done || current
+                              ? 'text-gray-900 dark:text-slate-100'
+                              : 'text-gray-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {step.label}
+                        </span>
+                      </div>
+                      {idx < STEPS.length - 1 && (
+                        <div
+                          className={`h-0.5 flex-1 min-w-[12px] -mt-4 rounded-full ${
+                            done ? 'bg-emerald-500' : 'bg-gray-200 dark:bg-slate-700'
+                          }`}
+                        />
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Top Info Bar */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl p-4 shadow-sm">
           <div className="flex items-center gap-3">
@@ -877,31 +946,33 @@ export function ApplicantDetailModal({
               has actually confirmed acceptance. */}
           {applicant.stage === 'Accepted' && (
             <div className="flex items-center justify-end gap-2.5 w-full">
-              <Button
-                variant="danger"
-                isLoading={isActionLoading}
-                onClick={() => handleTriggerDecision('Reject')}
-              >
-                Reject
-              </Button>
-
               {!applicant.employee && (
-                <Button
-                  variant="secondary"
-                  isLoading={isActionLoading}
-                  onClick={() => handleTriggerDecision('Bench')}
-                >
-                  Talent Pool / Bench
-                </Button>
-              )}
+                <>
+                  <Button
+                    variant="danger"
+                    isLoading={isActionLoading}
+                    onClick={() => handleTriggerDecision('Reject')}
+                  >
+                    Reject
+                  </Button>
 
-              <Button
-                variant="secondary"
-                icon={Send}
-                onClick={() => setIsOfferLetterOpen(true)}
-              >
-                Send Offer Letter
-              </Button>
+                  <Button
+                    variant="secondary"
+                    isLoading={isActionLoading}
+                    onClick={() => handleTriggerDecision('Bench')}
+                  >
+                    Talent Pool / Bench
+                  </Button>
+
+                  <Button
+                    variant="secondary"
+                    icon={Send}
+                    onClick={() => setIsOfferLetterOpen(true)}
+                  >
+                    Send Offer Letter
+                  </Button>
+                </>
+              )}
 
               {applicant.employee ? (
                 <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-700">

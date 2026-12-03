@@ -82,7 +82,7 @@ export function OnboardingPipelineView({ pipelineData, isLoading, onRefresh, onS
   };
 
   const copyToClipboard = (text) => {
-    navigator.clipboard.writeText(text).then(() => addToast('Link copied!', 'info'));
+    navigator.clipboard.writeText(text).then(() => addToast('Link copied!', 'success'));
   };
 
   if (isLoading && !pipelineData) {
@@ -267,7 +267,7 @@ export function OnboardingPipelineView({ pipelineData, isLoading, onRefresh, onS
                                   {task.assigned_to?.length > 0 && (
                                     <span className="flex items-center gap-1"><User className="h-3 w-3" /> {task.assigned_to[0].split('@')[0]}{task.assigned_to.length > 1 ? ` +${task.assigned_to.length - 1}` : ''}</span>
                                   )}
-                                  {task.completed_by && <span>Done by {task.completed_by.split('@')[0]}</span>}
+                                  {task.completed_by && <span>Done by {task.completed_by.split('@')[0]} </span>}
                                   {task.completed_on && <span>on {task.completed_on}</span>}
                                 </div>
                               </div>
