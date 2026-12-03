@@ -1944,22 +1944,24 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 		offer.flags.ignore_permissions = True
 		offer.save(ignore_permissions=True)
 
-		# Log Communication record so it appears in the candidate's Sent Emails history
-		try:
-			frappe.get_doc({
-				"doctype": "Communication",
-				"communication_type": "Communication",
-				"communication_medium": "Email",
-				"sent_or_received": "Sent",
-				"subject": email_subject,
-				"content": email_body,
-				"sender": frappe.session.user,
-				"recipients": app_doc.email_id,
-				"reference_doctype": "Job Applicant",
-				"reference_name": app_doc.name,
-			}).insert(ignore_permissions=True)
-		except Exception as comm_err:
-			frappe.log_error(title="st_automation Communication", message=f"Failed to log offer letter email: {comm_err}")
+		# Log Communication record on both Job Applicant and Job Offer so it appears
+		# in Sent Emails history and updates Job Offer comm_state to "sent".
+		for ref_dt, ref_dn in [("Job Applicant", app_doc.name), ("Job Offer", offer.name)]:
+			try:
+				frappe.get_doc({
+					"doctype": "Communication",
+					"communication_type": "Communication",
+					"communication_medium": "Email",
+					"sent_or_received": "Sent",
+					"subject": email_subject,
+					"content": email_body,
+					"sender": frappe.session.user,
+					"recipients": app_doc.email_id,
+					"reference_doctype": ref_dt,
+					"reference_name": ref_dn,
+				}).insert(ignore_permissions=True)
+			except Exception as comm_err:
+				frappe.log_error(title="st_automation Communication", message=f"Failed to log offer letter email ({ref_dt}): {comm_err}")
 
 		app_doc.add_comment("Comment", f"Offer letter emailed to {app_doc.email_id}.")
 
@@ -2038,6 +2040,7 @@ def onboard_candidate(applicant_id):
 		if app_doc.email_id and frappe.db.exists("Job Offer", {"applicant_email": app_doc.email_id}):
 			frappe.db.set_value("Job Offer", {"applicant_email": app_doc.email_id}, "employee", emp.name)
 
+		app_doc.reload()
 		app_doc.status = "Accepted"
 		app_doc.save(ignore_permissions=True)
 		frappe.db.commit()

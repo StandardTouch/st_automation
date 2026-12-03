@@ -9,6 +9,7 @@ export default function ExitDocumentModal({ isOpen, onClose, separation, taskNam
   const [previewData, setPreviewData] = useState(null);
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState('summary');
+  const [recipientEmail, setRecipientEmail] = useState('');
 
   useEffect(() => {
     if (isOpen && separation) {
@@ -22,6 +23,7 @@ export default function ExitDocumentModal({ isOpen, onClose, separation, taskNam
     try {
       const response = await exitApi.previewExitDocuments(separation);
       setPreviewData(response.data);
+      setRecipientEmail(response.data?.personal_email || '');
     } catch (err) {
       setError(err.message || 'Failed to load document previews');
     } finally {
@@ -97,10 +99,19 @@ export default function ExitDocumentModal({ isOpen, onClose, separation, taskNam
                 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <p className="text-xs text-slate-500 mb-1">Recipient (Personal Email)</p>
-                    <p className="font-medium text-slate-800 dark:text-white">
-                      {previewData.personal_email || <span className="text-red-500 text-sm">Missing Personal Email</span>}
-                    </p>
+                    <label htmlFor="exit-recipient-email" className="text-xs text-slate-500 mb-1 block">Recipient (Personal Email)</label>
+                    {previewData.personal_email ? (
+                      <p className="font-medium text-slate-800 dark:text-white">{previewData.personal_email}</p>
+                    ) : (
+                      <input
+                        id="exit-recipient-email"
+                        type="email"
+                        placeholder="Enter personal email..."
+                        value={recipientEmail}
+                        onChange={(e) => setRecipientEmail(e.target.value)}
+                        className="w-full px-3 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-accent"
+                      />
+                    )}
                   </div>
                   <div>
                     <p className="text-xs text-slate-500 mb-1">Attachments to be Generated (PDF)</p>
@@ -198,7 +209,7 @@ export default function ExitDocumentModal({ isOpen, onClose, separation, taskNam
 
           <button
             onClick={handleSend}
-            disabled={isSending || !previewData?.personal_email}
+            disabled={isSending || !recipientEmail.trim()}
             className="flex items-center gap-2 px-6 py-2 text-sm font-bold text-white bg-accent rounded-lg hover:bg-accent-hover transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {isSending ? (

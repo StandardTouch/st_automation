@@ -103,7 +103,7 @@ export function ExitPipelineView({ pipelineData, isLoading, onRefresh, onStartSe
   };
 
   const copyToClipboard = (text) => {
-    navigator.clipboard.writeText(text).then(() => addToast('Link copied!', 'info'));
+    navigator.clipboard.writeText(text).then(() => addToast('Link copied!', 'success'));
   };
 
   if (isLoading && !pipelineData) {
