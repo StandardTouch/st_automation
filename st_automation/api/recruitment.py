@@ -376,7 +376,55 @@ def _recent_applicant_emails(applicant_id, within_seconds=None, limit=30):
 		params,
 		as_dict=True,
 	)
-	return [r for r in rows if r.get("sent_or_received") in (None, "Sent")]
+	sent = [r for r in rows if r.get("sent_or_received") in (None, "Sent")]
+
+	# Also include Frappe Notification / Email Queue entries (e.g. Shortlist
+	# notifications) that do not create a Communication record.
+	eq_conds = ["(eq.reference_doctype = 'Job Applicant' AND eq.reference_name = %(applicant_id)s)"]
+	if app_doc.email_id:
+		eq_conds.append("eqr.recipient = %(eq_email)s")
+		params["eq_email"] = app_doc.email_id
+	eq_where = " OR ".join(eq_conds)
+	eq_rows = frappe.db.sql(
+		f"""
+		SELECT DISTINCT eq.name, eq.sender AS subject_fallback, eq.message AS content,
+		       eq.creation, eq.status AS delivery_status,
+		       GROUP_CONCAT(DISTINCT eqr.recipient SEPARATOR ', ') AS recipients
+		FROM `tabEmail Queue` eq
+		LEFT JOIN `tabEmail Queue Recipient` eqr ON eqr.parent = eq.name
+		WHERE ({eq_where})
+		  {time_cond.replace('creation', 'eq.creation')}
+		GROUP BY eq.name
+		ORDER BY eq.creation DESC
+		LIMIT %(limit)s
+		""",
+		params,
+		as_dict=True,
+	)
+	seen = {(r.get("recipients") or "", (r.get("content") or "")[:80]) for r in sent}
+	for eq in eq_rows:
+		msg = eq.get("content") or ""
+		# Extract Subject: header from raw MIME message if present
+		subj = "Notification Email"
+		for line in msg.splitlines()[:25]:
+			if line.lower().startswith("subject:"):
+				subj = line.split(":", 1)[1].strip() or subj
+				break
+		key = (eq.get("recipients") or "", msg[:80])
+		if key not in seen:
+			seen.add(key)
+			sent.append({
+				"name": eq["name"],
+				"subject": subj,
+				"recipients": eq.get("recipients") or app_doc.email_id or "",
+				"content": msg,
+				"creation": eq["creation"],
+				"delivery_status": eq.get("delivery_status") or "Queued",
+				"sent_or_received": "Sent",
+			})
+
+	sent.sort(key=lambda x: str(x.get("creation") or ""), reverse=True)
+	return sent[:limit]
 
 
 @frappe.whitelist()
