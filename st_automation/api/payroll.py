@@ -517,6 +517,7 @@ def bulk_add_incentives(incentives):
 		for _c in {i.get("component") or "Incentive" for i in incentives}:
 			_ensure_bonus_component(_c)
 
+		frappe.db.savepoint("bulk_incentives")  # all-or-nothing (BUG-14): any failing row undoes the rest
 		for idx, item in enumerate(incentives):
 			emp = item.get("employee")
 			amt = safe_float(item.get("amount"))
@@ -545,12 +546,11 @@ def bulk_add_incentives(incentives):
 			except Exception as row_err:
 				errors.append(f"Employee {emp}: {str(row_err)}")
 
-		frappe.db.commit()
-		if not created_records:
-			return error_response("No bonus entries were recorded. " + " | ".join(errors[:3]))
-		msg = f"Successfully recorded {len(created_records)} bonus entries!"
 		if errors:
-			msg += f" {len(errors)} row(s) failed: " + " | ".join(errors[:3])
+			frappe.db.rollback(save_point="bulk_incentives")
+			return error_response("No bonus entries were recorded. Fix these rows and submit again: " + " | ".join(errors[:3]))
+		frappe.db.commit()
+		msg = f"Successfully recorded {len(created_records)} bonus entries!"
 		return success_response({
 			"created_count": len(created_records),
 			"errors": errors
