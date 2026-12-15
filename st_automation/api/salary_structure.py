@@ -129,9 +129,24 @@ def save_salary_structure(data, name=None, submit=0):
 			data = json.loads(data)
 		submit = cint(submit)
 
+		# BUG-15: reject rows that would be saved empty or negative.
+		earnings = [r for r in (data.get("earnings") or []) if r.get("salary_component")]
+		if "earnings" in data and not earnings:
+			return error_response("Add at least one earning component.")
+		for r in earnings + [r for r in (data.get("deductions") or []) if r.get("salary_component")]:
+			if r.get("amount") not in (None, "") and flt(r.get("amount")) < 0:
+				return error_response(f"Amount for {r['salary_component']} cannot be negative.")
+
 		if name:
 			doc = frappe.get_doc("Salary Structure", name)
 			if doc.docstatus == 1:
+				# Row amounts are locked after submit; say so instead of reporting "updated".
+				for table in ("earnings", "deductions"):
+					if table in data:
+						old = {r.salary_component: flt(r.amount) for r in doc.get(table)}
+						new = {r["salary_component"]: flt(r.get("amount")) for r in data[table] if r.get("salary_component")}
+						if old != new:
+							return error_response("Submitted Salary Structures cannot change components or amounts. Create a new structure instead.")
 				for f in ALLOW_ON_SUBMIT:
 					if f in data:
 						doc.db_set(f, data[f])

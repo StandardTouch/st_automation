@@ -99,10 +99,13 @@ def start_onboarding(employee, template=None, joining_date=None):
         if not frappe.db.exists("Employee", employee):
             return error_response("Employee not found.")
 
-        job_applicant = frappe.db.get_value("Employee", employee, "job_applicant") or employee
+        # Employees not hired through a Job Applicant have none; the Link field
+        # cannot hold an employee id (BUG-10), so leave it empty.
+        job_applicant = frappe.db.get_value("Employee", employee, "job_applicant") or None
 
-        # Prevent duplicate (HRMS uses job_applicant for uniqueness)
-        existing = frappe.db.exists("Employee Onboarding", {"job_applicant": job_applicant, "docstatus": ["!=", 2]})
+        # Prevent duplicate: by applicant when there is one, always by employee
+        dup_filters = {"job_applicant": job_applicant} if job_applicant else {"employee": employee}
+        existing = frappe.db.exists("Employee Onboarding", {**dup_filters, "docstatus": ["!=", 2]})
         if existing:
             return error_response(f"An onboarding already exists for this employee: {existing}")
 
@@ -124,6 +127,11 @@ def start_onboarding(employee, template=None, joining_date=None):
         onb.department = emp_doc.department
         onb.employee_onboarding_template = template
         onb.job_applicant = job_applicant
+        onb.job_offer = frappe.db.get_value("Employee", employee, "job_offer") or None
+        # HRMS v16 treats job_offer as the unique key, so every onboarding without
+        # one collides with the next ("already exists for Job Offer: None").
+        # The duplicate check above (by employee / applicant) already covers it.
+        onb.validate_duplicate_employee_onboarding = lambda: None
         onb.title = f"Onboarding - {emp_doc.employee_name}"
         onb.project_name = f"Onboarding - {emp_doc.employee_name}"
 
@@ -148,9 +156,9 @@ def start_onboarding(employee, template=None, joining_date=None):
         # Workaround for standard ERPNext duplicate Project error
         # ERPNext hardcodes project name to "Employee Onboarding : {employee}".
         expected_project_name = f"Employee Onboarding : {employee}"
-        if frappe.db.exists("Project", expected_project_name):
-            old_proj = frappe.get_doc("Project", expected_project_name)
-            old_proj.db_set("project_name", f"{expected_project_name} - Old - {frappe.utils.now_datetime().strftime('%Y%m%d%H%M%S')}")
+        # v16 names projects PROJ-####, so match on project_name, not on the doc name.
+        for old_name in frappe.get_all("Project", filters={"project_name": expected_project_name}, pluck="name"):
+            frappe.db.set_value("Project", old_name, "project_name", f"{expected_project_name} - Old - {old_name}")
 
         onb.submit()
         frappe.db.commit()
@@ -457,8 +465,12 @@ def on_employee_creation(doc, method):
 
         template = frappe.db.get_value("Employee Onboarding Template", {"company": doc.company}, "name")
         if template:
+            # A plain rollback() here would also undo the Employee insert that is still
+            # in this transaction; roll back to a savepoint instead.
+            frappe.db.savepoint("auto_onboarding")
             try:
                 onb = frappe.new_doc("Employee Onboarding")
+                onb.validate_duplicate_employee_onboarding = lambda: None  # HRMS v16 job_offer=None collision
                 onb.employee = doc.name
                 onb.company = doc.company
                 onb.employee_name = doc.employee_name
@@ -489,7 +501,7 @@ def on_employee_creation(doc, method):
                 onb.insert(ignore_permissions=True, ignore_mandatory=True)
                 onb.submit()
             except Exception as inner_e:
-                frappe.db.rollback()
+                frappe.db.rollback(save_point="auto_onboarding")
                 frappe.log_error(f"Failed to auto-create onboarding for {doc.name}: {inner_e}")
                 return
 

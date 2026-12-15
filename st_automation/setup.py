@@ -5,6 +5,7 @@ from st_automation.templates_setup import create_default_templates
 
 def after_install():
 	"""Runs automatically when the app is installed on a site."""
+	setup_roles()
 	setup_custom_fields()
 	setup_default_settings()
 	create_default_templates()
@@ -12,9 +13,17 @@ def after_install():
 
 def after_migrate():
 	"""Runs automatically after bench migrate."""
+	setup_roles()
 	setup_custom_fields()
 	setup_default_settings()
 	create_default_templates()
+
+
+def setup_roles():
+	"""Roles the app checks by name; HRMS v16 no longer ships them (BUG-13)."""
+	for role in ("Payroll Manager", "Recruitment Manager"):
+		if not frappe.db.exists("Role", role):
+			frappe.get_doc({"doctype": "Role", "role_name": role, "desk_access": 1}).insert(ignore_permissions=True)
 
 
 def setup_custom_fields():
@@ -50,6 +59,16 @@ def setup_custom_fields():
 				"label": "Biometric Enrolled",
 				"fieldtype": "Check",
 				"insert_after": "probation_end_date",
+			}
+		],
+		"Interview": [
+			{
+				"fieldname": "feedback_token",
+				"label": "Feedback Token Map",
+				"fieldtype": "Long Text",
+				"hidden": 1,
+				"read_only": 1,
+				"no_copy": 1,
 			}
 		],
 		"Employee Separation": [

@@ -30,9 +30,13 @@ export function QuickAddApplicantModal({ isOpen, onClose, onAdd, jobOpenings = [
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return 'Enter a valid email address.';
     }
     if (name === 'phone_number' && v) {
-      let digits = v.replace(/\D/g, '');
-      if (digits.length === 12 && digits.startsWith('91') && v.startsWith('+')) digits = digits.slice(2);
-      if (digits.length !== 10) return 'Phone number must be exactly 10 digits.';
+      const digits = v.replace(/\D/g, '');
+      // India numbers are 10 digits; other countries vary (E.164 allows up to 15 incl. code).
+      if (formData.country_code === '+91' || !formData.country_code) {
+        if (digits.length !== 10) return 'Phone number must be exactly 10 digits.';
+      } else if (digits.length < 6 || digits.length > 14) {
+        return 'Enter a valid phone number for the selected country.';
+      }
     }
     if (name === 'job_title' && !v) return 'Select a target job opening.';
     return '';
@@ -75,7 +79,10 @@ export function QuickAddApplicantModal({ isOpen, onClose, onAdd, jobOpenings = [
     setErrors(next);
     setTouched({ applicant_name: true, email_id: true, phone_number: true, job_title: true });
     if (Object.values(next).some(Boolean)) return;
-    onAdd({ ...formData, applicant_name: formData.applicant_name.trim(), email_id: formData.email_id.trim() });
+    // Non-India numbers keep their country code (BUG-19); +91 stays 10 digits.
+    const phone = formData.phone_number && formData.country_code && formData.country_code !== '+91'
+      ? `${formData.country_code}${formData.phone_number}` : formData.phone_number;
+    onAdd({ ...formData, phone_number: phone, applicant_name: formData.applicant_name.trim(), email_id: formData.email_id.trim() });
   };
 
   return (

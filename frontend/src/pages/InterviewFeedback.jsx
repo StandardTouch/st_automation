@@ -17,6 +17,7 @@ export default function InterviewFeedback() {
 
   const [status, setStatus] = useState('idle'); // idle | loading | success | error
   const [errorMsg, setErrorMsg] = useState('');
+  const [formError, setFormError] = useState(''); // fixable input problem: keep the form, do not show "Invalid Link"
   const [feedback, setFeedback] = useState('');
   const [rating, setRating] = useState(0);
   const [hoverRating, setHoverRating] = useState(0);
@@ -33,10 +34,9 @@ export default function InterviewFeedback() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!feedback.trim()) {
-      alert('Please enter your feedback before submitting.');
-      return;
-    }
+    setFormError('');
+    if (!rating) { setFormError('Please choose a star rating (1-5).'); return; }
+    if (!feedback.trim()) { setFormError('Please enter your feedback before submitting.'); return; }
 
     if (explanationError) {
       setStatus('idle');
@@ -54,8 +54,15 @@ export default function InterviewFeedback() {
       });
       setStatus('success');
     } catch (err) {
+      const m = err.message || '';
+      if (m && !/link|token|expired|already|invalid/i.test(m)) {
+        // e.g. a validation message: show it on the form so the interviewer can fix it
+        setStatus('idle');
+        setFormError(m);
+        return;
+      }
       setStatus('error');
-      setErrorMsg(err.message || 'Failed to submit feedback. This link may have already been used or expired.');
+      setErrorMsg(m || 'Failed to submit feedback. This link may have already been used or expired.');
     }
   };
 
@@ -155,8 +162,9 @@ export default function InterviewFeedback() {
           {/* Recommendation */}
           <div>
             <label className="block text-sm font-bold text-gray-700 dark:text-slate-200 mb-2">Recommendation</label>
-            <div className="grid grid-cols-3 gap-3">
-              {['Strongly Recommend', 'Neutral', 'Do Not Recommend'].map((option) => (
+            {/* Same vocabulary as the in-app scorecard (BUG-25). */}
+            <div className="grid grid-cols-2 gap-3">
+              {['Strong Hire', 'Pass', 'Hold', 'Fail'].map((option) => (
                 <button
                   key={option}
                   type="button"
@@ -181,6 +189,8 @@ export default function InterviewFeedback() {
               {explanationError && <p className="text-xs text-rose-700">{explanationError}</p>}
             </div>
           )}
+
+          {formError && <p role="alert" className="text-sm text-rose-700 font-semibold">{formError}</p>}
 
           {/* Submit */}
           <button

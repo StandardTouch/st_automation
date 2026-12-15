@@ -362,6 +362,26 @@ export function AppContent() {
     if (activeTab === 'templates') setEditingTemplateState({ type: null, name: null });
   }, [activeTab, isPublicCandidateMode, isInterviewFeedbackMode, isPublicOnboardingMode, isPublicExitMode, isPublicCareersMode]);
 
+  // Role gate for every tab, including ones reached later by hash/back-button
+  // (the initial-load check above only ran once and missed several tabs).
+  useEffect(() => {
+    if (!userProfile || !activeTab) return;
+    const isHR = userProfile.is_hr_admin || userProfile.is_system_manager;
+    const isRecruiter = userProfile.is_recruiter || isHR;
+    const isInterviewer = userProfile.is_interviewer || isRecruiter;
+    const isEmployee = userProfile.is_employee;
+    const allowed = {
+      'recruitment-pipeline': isRecruiter, 'job-openings': isRecruiter,
+      'my-interviews': isInterviewer,
+      'offer-letters': true, // server scopes to own contract for non-HR
+      'salary-slips': isHR || isEmployee,
+      'staff-feedback': true, 'my-feedback': true,
+    };
+    // Any other known tab is HR-only.
+    const ok = activeTab in allowed ? allowed[activeTab] : (isHR || !VALID_TABS.includes(activeTab));
+    if (!ok) setActiveTab(isEmployee ? 'salary-slips' : 'staff-feedback');
+  }, [userProfile, activeTab]);
+
   // Which loader group each tab belongs to. The "initial load" effect below
   // skips the active tab's group because the tab effect already fetches it;
   // before this, both fired on first load and on every company switch (each

@@ -54,7 +54,16 @@ def submit_feedback(feedback_type, feedback, rating=5, title=None, is_anonymous=
 
 	# Record user so submitter can track their submission under "My Feedback",
 	# while keeping the public display strictly anonymous (employee_name="Anonymous").
-	if user and user != "Guest":
+	if user and user != "Guest" and is_anon:
+		# Anonymous means no identity in the business fields (BUG-12). Frappe's system
+		# `owner` still records the creator and only drives the submitter's own
+		# "My Feedback" list; no overview or HR screen shows it.
+		doc.submitted_by_user = None
+		doc.employee = None
+		doc.employee_name = "Anonymous"
+		doc.department = None
+		doc.company = company or frappe.db.get_value("Employee", {"user_id": user}, "company")
+	elif user and user != "Guest":
 		doc.submitted_by_user = user
 		emp = frappe.db.get_value(
 			"Employee",
@@ -97,9 +106,6 @@ def get_my_feedback(status=None):
 	if not user or user == "Guest":
 		return []
 
-	roles = frappe.get_roles(user)
-	is_admin = any(r in roles for r in ["System Manager", "Administrator", "HR Manager"])
-
 	emp = frappe.db.get_value("Employee", {"user_id": user}, "name")
 
 	conditions = []
@@ -122,23 +128,8 @@ def get_my_feedback(status=None):
 		ORDER BY creation DESC
 	""", values, as_dict=True)
 
-	# If admin/HR and has no personal submissions yet, also surface any recent submissions so they can test/see them
-	if not feedbacks and is_admin:
-		admin_conditions = []
-		admin_values = {}
-		if status and status.lower() != "all":
-			admin_conditions.append("status = %(status)s")
-			admin_values["status"] = status
-		admin_where = f"WHERE {' AND '.join(admin_conditions)}" if admin_conditions else ""
-		feedbacks = frappe.db.sql(f"""
-			SELECT 
-				name, title, feedback_type, rating, status, date, feedback, attachment, is_anonymous
-			FROM `tabStaff Feedback`
-			{admin_where}
-			ORDER BY creation DESC
-			LIMIT 20
-		""", admin_values, as_dict=True)
-
+	# No admin fallback: HR with no submissions of their own sees an empty list, not
+	# everyone's feedback (anonymous included) - BUG-12. HR reads all via get_feedback_overview.
 	return feedbacks
 
 

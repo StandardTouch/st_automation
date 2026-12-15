@@ -85,6 +85,23 @@ def check_system_health(company=None):
 			"can_auto_fix": True
 		})
 
+		# 5b. Server Scripts (BUG-11): if they are disabled but Server Scripts exist, saving
+		# the doctypes they target (e.g. Employee) throws "Server Scripts are disabled".
+		scripts_enabled = bool(frappe.conf.get("server_script_enabled"))
+		scripts_exist = frappe.db.count("Server Script", {"disabled": 0}) if frappe.db.exists("DocType", "Server Script") else 0
+		blocked = scripts_exist > 0 and not scripts_enabled
+		checks.append({
+			"id": "server_scripts",
+			"title": "Server Scripts",
+			"category": "System",
+			"status": "action_required" if blocked else "pass",
+			"message": (
+				f"{scripts_exist} Server Script(s) are active but Server Scripts are disabled on this site, so saving Employees "
+				"(onboarding, hiring, exit) will fail. Run: bench set-config -g server_script_enabled true"
+			) if blocked else "Server Scripts are consistent with this site's settings.",
+			"can_auto_fix": False
+		})
+
 		# 6. Active Job Openings
 		active_jobs = frappe.db.count("Job Opening", {"status": "Open"})
 		checks.append({
@@ -95,6 +112,13 @@ def check_system_health(company=None):
 			"message": f"{active_jobs} active job opening(s) published." if active_jobs > 0 else "No active job openings. You can create one from the Recruitment tab.",
 			"can_auto_fix": False
 		})
+
+		# Loans are switched off on purpose (frontend/src/config/features.js: loans=false),
+		# so their checks must not show warnings or hold the status at "attention_needed"
+		# (BUG-22). shortcut: flag duplicated here, move to a shared setting when loans return.
+		LOANS_ENABLED = False
+		if not LOANS_ENABLED:
+			checks = [c for c in checks if c["id"] not in ("loan_accrual", "loan_product")]
 
 		return success_response({
 			"company": company,
@@ -116,6 +140,10 @@ def auto_fix_issue(issue_id, company=None):
 		if not company:
 			first = frappe.get_all("Company", limit=1, pluck="name")
 			company = first[0] if first else ""
+
+		# Loans are off on purpose, so these two must not pretend to fix anything (BUG-22).
+		if issue_id in ("loan_accrual", "loan_product"):
+			return error_response("Loans are turned off in this system, so there is nothing to fix here.")
 
 		if issue_id == "custom_fields":
 			from st_automation.setup import setup_custom_fields

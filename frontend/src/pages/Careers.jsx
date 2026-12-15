@@ -46,6 +46,8 @@ function CareersContent() {
   const [isLoading, setIsLoading] = useState(true);
   const [selectedJob, setSelectedJob] = useState(null);
   
+  // A rejected (oversize) file must block submit instead of being silently dropped.
+  const [resumeRejected, setResumeRejected] = useState(false);
   // Application Form State
   const [formData, setFormData] = useState({
     applicant_name: '',
@@ -83,8 +85,13 @@ function CareersContent() {
     if (file) {
       if (file.size > 5 * 1024 * 1024) {
         setError('Resume file size must be less than 5MB');
+        setResumeRejected(true);
+        setFormData((f) => ({ ...f, resume_base64: '', resume_name: '' }));
+        e.target.value = '';
         return;
       }
+      setResumeRejected(false);
+      setError('');
       const reader = new FileReader();
       reader.onloadend = () => {
         setFormData({
@@ -104,6 +111,17 @@ function CareersContent() {
       return;
     }
     
+    if (resumeRejected) {
+      setError('Your resume is over 5MB, so it was not attached. Choose a smaller file, or press Submit again to apply without a resume.');
+      setResumeRejected(false); // warned once; a second submit is deliberate
+      return;
+    }
+    // Weak client check; the server validates again.
+    if (formData.phone_number && !/^[+()\-\s\d]{7,20}$/.test(formData.phone_number)) {
+      setError('Please enter a valid phone number (digits, +, spaces or dashes).');
+      return;
+    }
+
     setIsSubmitting(true);
     setError('');
     
@@ -119,7 +137,7 @@ function CareersContent() {
       });
       setSubmitted(true);
     } catch (err) {
-      setError(err.message || 'Failed to submit application. Please try again.');
+      setError((err.message || '').replace(/^Failed to submit application:\s*/, '') || 'Failed to submit application. Please try again.');
     } finally {
       setIsSubmitting(false);
     }

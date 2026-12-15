@@ -288,6 +288,8 @@ def create_or_update_offer_letter(
 			offer = frappe.get_doc("Job Offer", offer_name)
 		else:
 			offer = frappe.new_doc("Job Offer")
+			# new_doc pre-fills Link fields from the HR user's own defaults (BUG-08)
+			offer.employee = None
 			offer.status = "Awaiting Response"
 
 		if applicant_id:
@@ -312,7 +314,8 @@ def create_or_update_offer_letter(
 				new_app = frappe.new_doc("Job Applicant")
 				new_app.applicant_name = candidate_name or "Applicant"
 				new_app.email_id = email or f"applicant_{frappe.generate_hash(length=8)}@standardtouch.com"
-				new_app.job_title = designation or "Position"
+				# job_title is a Link to Job Opening; free text fails link validation on v16
+				new_app.job_title = designation if designation and frappe.db.exists("Job Opening", designation) else None
 				new_app.status = "Accepted"
 				new_app.flags.ignore_permissions = True
 				new_app.flags.ignore_mandatory = True
@@ -401,8 +404,8 @@ def send_standardtouch_offer_letter(offer_name):
 		email_body = f"""
 		<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
 			<h2 style="color: #ef4444; margin-top: 0;">Standard Touch e-Solutions</h2>
-			<p>Dear {offer.applicant_name},</p>
-			<p>Congratulations! We are pleased to formally offer you the position of <strong>{offer.designation or 'Position'}</strong> at Standard Touch e-Solutions.</p>
+			<p>Dear {frappe.utils.escape_html(offer.applicant_name or '')},</p>
+			<p>Congratulations! We are pleased to formally offer you the position of <strong>{frappe.utils.escape_html(offer.designation or 'Position')}</strong> at Standard Touch e-Solutions.</p>
 			<p>Please find attached your detailed <strong>Offer Letter and Employment Terms</strong> covering training, salary, responsibilities, leave policy, and conditions.</p>
 			<div style="background-color: #f8fafc; border-left: 4px solid #ef4444; padding: 14px; margin: 20px 0;">
 				<p style="margin: 0; font-size: 13px; font-weight: bold; color: #b91c1c;">Offer Letter Validity: 3 days from the date of this email.</p>
@@ -425,9 +428,11 @@ def send_standardtouch_offer_letter(offer_name):
 			now=True
 		)
 
-		offer.status = "Awaiting Response"
-		offer.save(ignore_permissions=True)
-		frappe.db.commit()
+		# A resend must not undo a decision the candidate already made (BUG-09).
+		if offer.status not in ("Accepted", "Rejected"):
+			offer.status = "Awaiting Response"
+			offer.save(ignore_permissions=True)
+			frappe.db.commit()
 
 		return success_response(message=f"Offer letter successfully sent to {offer.applicant_email}!")
 
@@ -655,7 +660,8 @@ def render_standardtouch_offer_letter_html(offer):
 	if not resp_lines:
 		resp_lines = DEFAULT_RESPONSIBILITIES
 
-	resp_items = "".join([f"<li style='margin-bottom: 8px;'>{r}</li>" for r in resp_lines])
+	_e = frappe.utils.escape_html  # user-entered text goes into HTML and PDF: escape it
+	resp_items = "".join([f"<li style='margin-bottom: 8px;'>{_e(r)}</li>" for r in resp_lines])
 
 	salary_range = getattr(offer, "salary_range", None) or "INR 10,000 - 15,000/month"
 	training_duration = getattr(offer, "training_duration", None) or "6 months"
@@ -665,6 +671,12 @@ def render_standardtouch_offer_letter_html(offer):
 	hr_signatory_name = getattr(offer, "hr_signatory_name", None) or "HR Operations Team"
 	applicant_name = getattr(offer, "applicant_name", None) or getattr(offer, "candidate_name", None) or "Candidate"
 	designation = getattr(offer, "designation", None) or "Team Member"
+	salary_range, training_duration, training_stipend, contract_duration = (
+		_e(str(v)) for v in (salary_range, training_duration, training_stipend, contract_duration)
+	)
+	reporting_manager, hr_signatory_name, applicant_name, designation = (
+		_e(str(v)) for v in (reporting_manager, hr_signatory_name, applicant_name, designation)
+	)
 
 	html = f"""
 	<!DOCTYPE html>
