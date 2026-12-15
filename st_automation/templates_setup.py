@@ -65,8 +65,8 @@ def create_separation_template(company):
     activities = [
         {"activity_name": "Handover checklist (Manager)", "begin_on": 0, "role": ""}, # Resolved dynamically
         {"activity_name": "Handover checklist (HR)", "begin_on": 0, "role": "HR Manager"},
-        {"activity_name": "Exit interview", "begin_on": -5, "role": "HR Manager"},
-        {"activity_name": "Dues clearance", "begin_on": -3, "role": "HR Manager"},
+        {"activity_name": "Exit interview", "begin_on": 0, "role": "HR Manager"},
+        {"activity_name": "Dues clearance", "begin_on": 0, "role": "HR Manager"},
         {"activity_name": "Asset return", "begin_on": 0, "role": "HR Manager"},
         {"activity_name": "Final settlement", "begin_on": 0, "role": "HR Manager"},
         {"activity_name": "Experience letter", "begin_on": 5, "role": "HR Manager"},

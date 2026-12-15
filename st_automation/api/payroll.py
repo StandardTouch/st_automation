@@ -493,6 +493,19 @@ def bulk_add_incentives(incentives):
 		created_records = []
 		errors = []
 
+		# All-or-nothing (BUG-14): validate every row first, save nothing if any is bad.
+		for idx, item in enumerate(incentives):
+			if not item.get("employee") or safe_float(item.get("amount")) <= 0:
+				errors.append(f"Row {idx+1}: Missing employee or invalid amount.")
+			elif not frappe.db.exists("Employee", item.get("employee")):
+				errors.append(f"Row {idx+1}: Employee {item.get('employee')} not found.")
+		if errors:
+			return error_response("No bonus entries were recorded. " + " | ".join(errors[:3]))
+
+		# Default component may not exist on a fresh site.
+		if not frappe.db.exists("Salary Component", "Incentive"):
+			frappe.get_doc({"doctype": "Salary Component", "salary_component": "Incentive", "type": "Earning"}).insert(ignore_permissions=True)
+
 		for idx, item in enumerate(incentives):
 			emp = item.get("employee")
 			amt = safe_float(item.get("amount"))
@@ -767,6 +780,32 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 		if getdate(end_date) < getdate(start_date):
 			return error_response("End date cannot be before the start date.")
 
+		# Without an active Fiscal Year every salary slip fails to create or submit, and the
+		# run used to look successful (BUG-03). Say so before creating anything.
+		from erpnext.accounts.utils import get_fiscal_year
+		for _d in (start_date, end_date):
+			try:
+				get_fiscal_year(_d, company=company)
+			except Exception:
+				return error_response(f"No active Fiscal Year covers {_d} for {company}. Create or extend the Fiscal Year, then run payroll again.")
+
+		# BUG-04: a different, overlapping period would create duplicate slips for the
+		# same employees. The exact same period is handled by the resume/supplementary
+		# logic below, so only reject partial overlaps.
+		overlap = frappe.db.sql("""
+			SELECT name, start_date, end_date FROM `tabPayroll Entry`
+			WHERE company = %(company)s AND docstatus != 2
+			AND start_date <= %(end)s AND end_date >= %(start)s
+			AND NOT (start_date = %(start)s AND end_date = %(end)s)
+			LIMIT 1
+		""", {"company": company, "start": start_date, "end": end_date}, as_dict=True)
+		if overlap:
+			o = overlap[0]
+			return error_response(
+				f"This period overlaps Payroll Entry {o.name} ({o.start_date} to {o.end_date}). "
+				"Cancel or complete that run first to avoid duplicate salary slips."
+			)
+
 		# Server-side payroll rules (do not rely on the UI): eligible employees must
 		# exist, the caller must present the snapshot of the CURRENT eligibility
 		# (which embeds the period), and every excluded employee must be acknowledged.
@@ -833,7 +872,9 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 				AND e.status = 'Active'
 				AND e.company = %(company)s
 				AND ssa.from_date <= %(end_date)s
-			""", {"company": company, "end_date": end_date}, as_dict=True)
+				AND (e.relieving_date IS NULL OR e.relieving_date >= %(start_date)s)
+				AND (e.date_of_joining IS NULL OR e.date_of_joining <= %(end_date)s)
+			""", {"company": company, "start_date": start_date, "end_date": end_date}, as_dict=True)
 
 			# Find missing employees
 			missing_employees = [e for e in eligible if e.employee not in already_processed_ids]
@@ -979,6 +1020,7 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 				)
 
 		# Create Salary Slips Synchronously
+		creation_failures = []
 		for emp_row in employees:
 			try:
 				slip = frappe.new_doc("Salary Slip")
@@ -992,6 +1034,7 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 				slip.insert(ignore_permissions=True)
 			except Exception as e:
 				frappe.log_error(message=f"Failed to create slip for {emp_row.employee}: {str(e)}", title="st_automation Payroll")
+				creation_failures.append({"employee": emp_row.employee, "employee_name": emp_row.employee_name, "error": str(e)[:200]})
 
 		frappe.db.commit()
 
@@ -1004,7 +1047,7 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 
 		# DO NOT SUBMIT Salary Slips or Payroll Entry yet (Draft mode)
 		success_slips = []
-		failed_slips = []
+		failed_slips = creation_failures  # was always [] so failures were reported as success
 		total_payout = 0.0
 		total_gross = 0.0
 		total_deductions = 0.0
@@ -1030,6 +1073,13 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 			msg = f"Supplementary Payroll generated! {skipped} employees already processed (skipped). {len(success_slips)} new salary slips drafted."
 		else:
 			msg = f"Draft Payroll generated! Review {len(success_slips)} salary slips before submitting."
+		if failed_slips and not success_slips:
+			payroll_entry.reload()
+			payroll_entry.delete(ignore_permissions=True)
+			frappe.db.commit()
+			return error_response(f"No salary slips could be created ({len(failed_slips)} failed). First error: {failed_slips[0]['error']}")
+		if failed_slips:
+			msg += f" WARNING: {len(failed_slips)} employee(s) failed and have no slip: " + ", ".join(f["employee"] for f in failed_slips[:5])
 
 		return success_response({
 			"payroll_entry": payroll_entry.name,
@@ -1043,6 +1093,7 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 			"skipped_count": skipped
 		}, message=msg)
 	except Exception as e:
+		frappe.db.rollback()  # do not leave a draft Payroll Entry / Additional Salary behind
 		return error_response(f"Error executing payroll: {str(e)}", e)
 
 @frappe.whitelist()
@@ -1094,6 +1145,7 @@ def submit_payroll(payroll_entry_id):
 		# 3. Submit each slip
 		submitted = 0
 		skipped = 0
+		failed = []
 		frappe.flags.mute_emails = True
 		for slip_name in all_slip_names:
 			try:
@@ -1230,7 +1282,16 @@ def submit_payroll(payroll_entry_id):
 					frappe.log_error(f"Skipped {slip_name}: {err_msg}", "st_automation Payroll Submit")
 				else:
 					frappe.log_error(f"Failed to submit {slip_name}: {err_msg}", "st_automation Payroll Submit")
+					failed.append(f"{slip_name}: {err_msg[:120]}")
 		frappe.flags.mute_emails = False
+
+		# Never flip the entry to Submitted while slips are still draft: the run
+		# could then no longer be re-run or resumed (BUG-03).
+		if failed:
+			frappe.db.commit()
+			return error_response(
+				f"Payroll not submitted: {len(failed)} of {len(all_slip_names)} salary slips failed. First error: {failed[0]}"
+			)
 
 		# 4. Mark the Payroll Entry itself as submitted.
 		#
@@ -1283,11 +1344,11 @@ def get_salary_slips_summary(company=None, month=None, year=None, employee=None)
 		today = getdate()
 		m = int(month) if month else today.month
 		y = int(year) if year else today.year
-		# start_date = getdate(f"{y}-{m:02d}-01")
-		# end_date = get_last_day(start_date)
-
-		# filters["start_date"] = [">=", start_date]
-		# filters["end_date"] = ["<=", end_date]
+		# BUG-16: honour an explicit month/year; with neither, keep listing all periods.
+		if month or year:
+			start_date = getdate(f"{y}-{m:02d}-01")
+			filters["start_date"] = [">=", start_date]
+			filters["end_date"] = ["<=", get_last_day(start_date)]
 
 		# Role-based filtering: HR staff see everyone's slips, everyone else
 		# only their own. This previously only recognized "HR Manager" —
@@ -1305,6 +1366,7 @@ def get_salary_slips_summary(company=None, month=None, year=None, employee=None)
 			or "Payroll Manager" in roles
 		)
 		if not is_hr_admin:
+			filters["docstatus"] = 1  # employees never see draft slips (BUG-16)
 			emp_id = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "name")
 			if emp_id:
 				filters["employee"] = emp_id
@@ -1497,7 +1559,7 @@ def get_salary_slip_print_html(salary_slip):
 			"end_date": slip_doc.end_date
 		})
 	except Exception as e:
-		return error_response(f"Failed to render Salary Slip: {str(e)}", e)
+		return error_response(f"Failed to render Salary Slip: {str(e) or type(e).__name__}", e)
 
 
 @frappe.whitelist()
@@ -1573,6 +1635,12 @@ def assign_salary_structure(employee, salary_structure, from_date, company, base
 		assignment.submit()
 		
 		frappe.db.commit()
-		return success_response({"name": assignment.name}, message="Salary Structure assigned successfully!")
+		# BUG-24: `base` only feeds formulas. If every row of the structure is a fixed amount,
+		# the pay will follow those rows, not the base just entered. Say so.
+		note = ""
+		rows = frappe.get_all("Salary Detail", filters={"parent": salary_structure, "parentfield": "earnings"}, fields=["amount", "amount_based_on_formula"])
+		if rows and not any(r.amount_based_on_formula for r in rows):
+			note = " Note: this structure uses fixed amounts, so the base salary you entered will not change the pay."
+		return success_response({"name": assignment.name, "base_ignored": bool(note)}, message="Salary Structure assigned successfully!" + note)
 	except Exception as e:
 		return error_response(f"Failed to assign Salary Structure: {str(e)}", e)

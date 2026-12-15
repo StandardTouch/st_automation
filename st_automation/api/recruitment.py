@@ -20,12 +20,16 @@ from st_automation.api.utils import (
 def get_recruitment_overview():
 	"""Returns overview metrics for the Recruitment Dashboard."""
 	try:
+		# Counts come from the derived Kanban stages: the old raw-status counts used
+		# values the app never writes ("Shortlisted", "Interview Scheduled", ...).
+		board = (get_pipeline().get("data") or {}).get("board") or {}
+		n = lambda *ids: sum(len(board.get(i) or []) for i in ids)
 		total_applicants = frappe.db.count("Job Applicant")
-		open_applicants = frappe.db.count("Job Applicant", {"status": ["in", ["Open", "Applied"]]})
-		shortlisted = frappe.db.count("Job Applicant", {"status": ["in", ["Shortlisted", "Awaiting Slot Booking"]]})
-		interviews_scheduled = frappe.db.count("Job Applicant", {"status": "Interview Scheduled"})
-		decisions_pending = frappe.db.count("Job Applicant", {"status": "Interview Completed"})
-		selected = frappe.db.count("Job Applicant", {"status": ["in", ["Selected", "Accepted"]]})
+		open_applicants = n("applied")
+		shortlisted = n("shortlisted")
+		interviews_scheduled = n("interview_scheduled")
+		decisions_pending = n("interview_completed")
+		selected = n("selected", "offer_sent", "hired")
 		active_jobs = frappe.db.count("Job Opening", {"status": "Open"})
 
 		# Upcoming interviews
@@ -97,6 +101,19 @@ def get_pipeline(job_opening=None, search=None, company=None):
 		elif specific_job:
 			filters["job_title"] = specific_job
 
+		# Search in SQL, before the LIMIT: filtering afterwards missed matches that
+		# sat beyond the first PIPELINE_LIMIT rows.
+		if search:
+			like = f"%{search.strip()}%"
+			job_ids = frappe.get_all("Job Opening", filters={"job_title": ["like", like]}, pluck="name")
+			or_search = [["applicant_name", "like", like], ["email_id", "like", like], ["job_title", "like", like]]
+			if job_ids:
+				or_search.append(["job_title", "in", job_ids])
+			matched = frappe.get_all("Job Applicant", or_filters=or_search, pluck="name", limit=PIPELINE_LIMIT + 1)
+			if not matched:
+				return success_response(empty_stages)
+			filters["name"] = ["in", matched]
+
 		applicants = frappe.get_all(
 			"Job Applicant",
 			fields=[
@@ -118,13 +135,6 @@ def get_pipeline(job_opening=None, search=None, company=None):
 		_titles = {j.name: j.job_title for j in frappe.get_all("Job Opening", fields=["name", "job_title"])}
 		for a in applicants:
 			a["job_opening_title"] = _titles.get(a.job_title) or a.job_title
-
-		if search:
-			q = search.lower()
-			applicants = [
-				a for a in applicants
-				if q in (a.applicant_name or "").lower() or q in (a.email_id or "").lower() or q in (a.job_title or "").lower()
-			]
 
 		# One batched lookup instead of a per-row query — lets the frontend
 		# hide "Onboard as Employee" once it's already been done (it was
@@ -259,14 +269,19 @@ def _pipeline_facts(applicants):
 	if iv_names:
 		for d in frappe.get_all("Interview Detail", filters={"parent": ["in", iv_names]}, fields=["parent"]):
 			assigned[d.parent] = assigned.get(d.parent, 0) + 1
+		# Count distinct interviewers, not raw rows: one person submitting through the
+		# emailed link and again in-app used to count twice.
+		submitters = {}
 		for c in frappe.get_all(
 			"Comment",
 			filters={"reference_doctype": "Interview", "reference_name": ["in", iv_names], "comment_type": "Comment", "content": ["like", "Feedback from %"]},
-			fields=["reference_name"],
+			fields=["reference_name", "content"],
 		):
-			feedback[c.reference_name] = feedback.get(c.reference_name, 0) + 1
-		for r in frappe.get_all("Interview Feedback", filters={"interview": ["in", iv_names], "docstatus": ["!=", 2]}, fields=["interview"]):
-			feedback[r.interview] = feedback.get(r.interview, 0) + 1
+			who = c.content.split(":", 1)[0].replace("Feedback from", "").strip().lower()
+			submitters.setdefault(c.reference_name, set()).add(who)
+		for r in frappe.get_all("Interview Feedback", filters={"interview": ["in", iv_names], "docstatus": ["!=", 2]}, fields=["interview", "interviewer"]):
+			submitters.setdefault(r.interview, set()).add((r.interviewer or "").strip().lower())
+		feedback = {k: len(v) for k, v in submitters.items()}
 	for i in ivs:
 		when = None
 		if i.scheduled_on:
@@ -406,10 +421,12 @@ def _recent_applicant_emails(applicant_id, within_seconds=None, limit=30):
 		msg = eq.get("content") or ""
 		# Extract Subject: header from raw MIME message if present
 		subj = "Notification Email"
-		for line in msg.splitlines()[:25]:
-			if line.lower().startswith("subject:"):
-				subj = line.split(":", 1)[1].strip() or subj
-				break
+		try:
+			# policy.default decodes folded / RFC 2047 "=?utf-8?b?...?=" subjects (BUG-21)
+			from email import message_from_string, policy
+			subj = str(message_from_string(msg, policy=policy.default)["Subject"] or "").strip() or subj
+		except Exception:
+			pass
 		key = (eq.get("recipients") or "", msg[:80])
 		if key not in seen:
 			seen.add(key)
@@ -514,13 +531,16 @@ def remove_resume(applicant_id):
 
 
 def _normalize_phone(phone):
-	"""Return a 10-digit phone string, '' if empty, or None if invalid."""
+	"""Return a 10-digit phone string (India), '+<digits>' for international, '' if empty, or None if invalid."""
 	raw = (phone or "").strip()
 	if not raw:
 		return ""
 	digits = "".join(ch for ch in raw if ch.isdigit())
 	if len(digits) == 12 and digits.startswith("91") and raw.startswith("+"):
 		digits = digits[2:]
+	if raw.startswith("+") and not (len(digits) == 10):
+		# International number: keep the country code (BUG-19). E.164 max is 15 digits.
+		return "+" + digits if 8 <= len(digits) <= 15 else None
 	return digits if len(digits) == 10 else None
 
 
@@ -544,14 +564,10 @@ def shortlist_and_notify(applicant_id, notes=None):
 		doc.save(ignore_permissions=True)
 		frappe.db.commit()
 
-		# Report any email the system queued/sent for this candidate in this
-		# action, so the UI can acknowledge it and show its content.
-		emails = _recent_applicant_emails(applicant_id, within_seconds=120)
-		message = "Candidate shortlisted successfully!"
-		if emails:
-			message += f" Email sent to {emails[0]['recipients']}."
-		else:
-			message += " No email was sent."
+		# Shortlisting sends no email (self-booking link was removed), so do not
+		# report unrelated queued mail such as "Application Received" (BUG-06).
+		emails = []
+		message = "Candidate shortlisted successfully."
 
 		return success_response({
 			"applicant_id": applicant_id,
@@ -667,6 +683,8 @@ def book_slot(token, slot_datetime, interviewer=None):
 			return error_response("Invalid or expired booking link.")
 
 		app_info = applicants[0]
+		if app_info.booking_token_expiry and get_datetime(app_info.booking_token_expiry) < now_datetime():
+			return error_response("Invalid or expired booking link.")
 		doc = frappe.get_doc("Job Applicant", app_info.name)
 
 		# Check default interviewer from Job Opening if not passed
@@ -693,7 +711,10 @@ def book_slot(token, slot_datetime, interviewer=None):
 		try:
 			interview_doc.insert(ignore_permissions=True)
 		except Exception as int_err:
-			frappe.log_error(title="st_automation Interview", message=f"Interview creation note: {int_err}")
+			# Do not confirm a booking that has no Interview behind it.
+			frappe.log_error(title="st_automation Interview", message=f"Interview creation failed: {int_err}")
+			frappe.db.rollback()
+			return error_response("We could not book this slot. Please pick another time or contact HR.")
 
 		# Update applicant status
 		doc.status = "Replied"
@@ -838,6 +859,9 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 
 		if not interviewers:
 			return error_response("At least one interviewer must be selected.")
+
+		if get_datetime(scheduled_time) < add_to_date(now_datetime(), minutes=-5):
+			return error_response("Interview time cannot be in the past.")
 
 		doc = frappe.get_doc("Job Applicant", applicant_id)
 
@@ -1007,6 +1031,18 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 		return error_response(f"Error scheduling round {round_number}: {str(e)}", e)
 
 
+def _derived_stage(applicant_id):
+	"""Kanban stage id for one applicant (raw Job Applicant.status is not the pipeline stage)."""
+	try:
+		board = (get_pipeline().get("data") or {}).get("board") or {}
+		for stage, items in board.items():
+			if any(i.get("name") == applicant_id for i in items):
+				return stage
+	except Exception:
+		pass
+	return None
+
+
 @frappe.whitelist()
 def get_applicant_details(applicant_id):
 	"""Returns the full applicant profile, used when opening the candidate modal directly."""
@@ -1032,6 +1068,7 @@ def get_applicant_details(applicant_id):
 			"job_opening_title": (frappe.db.get_value("Job Opening", doc.job_title, "job_title") if doc.job_title else None) or doc.job_title,
 			"status": doc.status,
 			"stage": doc.status,
+			"pipeline_stage": _derived_stage(doc.name),
 			"creation": doc.creation,
 			"resume_attachment": doc.resume_attachment,
 			"booking_token": doc.booking_token,
@@ -1051,7 +1088,7 @@ def get_applicant_details(applicant_id):
 				applicant["rejection_reason"] = text.split("Reason:", 1)[1].strip() if "Reason:" in text else ""
 
 		if doc.email_id:
-			emp_name = frappe.db.get_value("Employee", {"personal_email": doc.email_id}, "name")
+			emp_name = frappe.db.get_value("Employee", {"personal_email": doc.email_id}, "name") or frappe.db.get_value("Employee", {"company_email": doc.email_id}, "name")
 			if emp_name:
 				applicant["employee"] = emp_name
 
@@ -1169,6 +1206,8 @@ def update_interview(interview_id, scheduled_time=None, interviewers=None):
 		changes = []
 		new_schedule = None
 		if scheduled_time:
+			if get_datetime(scheduled_time) < add_to_date(now_datetime(), minutes=-5):
+				return error_response("Interview time cannot be in the past.")
 			sched_date, sched_time = split_datetime(scheduled_time)
 			new_schedule = {
 				"scheduled_on": sched_date,
@@ -1409,7 +1448,9 @@ def submit_interview_feedback(interview_id, rating, recommendation, comments, sc
 		applicant_id = interview.job_applicant
 		if applicant_id and frappe.db.exists("Job Applicant", applicant_id):
 			app_doc = frappe.get_doc("Job Applicant", applicant_id)
-			app_doc.status = "Replied"
+			# Never pull a decided candidate (Rejected/Accepted/Hold...) back to Replied.
+			if app_doc.status in ("Open", "Replied"):
+				app_doc.status = "Replied"
 			submitter = matched_employee if token else frappe.session.user
 			summary = f"[{submitter}] Rating: {rating}/5 | Rec: {recommendation} | Notes: {comments}"
 			if has_conflict:
@@ -1505,6 +1546,10 @@ def record_decision(applicant_id, decision, notes=None, salary_offered=None, des
 
 		doc = frappe.get_doc("Job Applicant", applicant_id)
 		email_info = None
+		if not doc.applicant_name:
+			# Legacy rows saved with an empty name (HTML stripped by Frappe) fail the
+			# mandatory check on every save and could never be actioned (BUG-18).
+			doc.applicant_name = (doc.email_id or applicant_id).split("@")[0]
 
 		if decision == "Select":
 			doc.status = "Accepted"
@@ -1678,7 +1723,9 @@ def quick_add_applicant(applicant_name, email_id, phone_number=None, job_title=N
 		if not job_title:
 			return error_response("Please select a target job opening for this candidate.")
 
-		applicant_name = applicant_name.strip()
+		applicant_name = frappe.utils.strip_html_tags(applicant_name).strip()
+		if not applicant_name:
+			return error_response("Candidate name contains invalid characters.")
 		email_id = email_id.strip()
 		if len(applicant_name) > 140:
 			return error_response("Name is too long (maximum 140 characters).")
@@ -2128,14 +2175,20 @@ def submit_job_application(job_title, applicant_name, email_id, phone_number=Non
 		import os
 		from frappe.utils import validate_email_address
 
-		applicant_name = (applicant_name or "").strip()
+		# Frappe strips HTML from names and would leave an empty, unactionable one (BUG-18).
+		applicant_name = frappe.utils.strip_html_tags(applicant_name or "").strip()
 		email_id = (email_id or "").strip()
 		if not applicant_name or not email_id:
-			return error_response("Name and email are required.")
+			return error_response("Name and email are required (names cannot contain HTML).")
 		if len(applicant_name) > 140:
 			return error_response("Name is too long (maximum 140 characters).")
 		if not validate_email_address(email_id):
 			return error_response("Please enter a valid email address.")
+		if phone_number:
+			import re
+			phone_number = str(phone_number).strip()
+			if not re.fullmatch(r"\+?[\d\s().-]{7,20}", phone_number) or not 7 <= len(re.sub(r"\D", "", phone_number)) <= 15:
+				return error_response("Please enter a valid phone number.")
 
 		# The position must exist, be published and still be open.
 		job = frappe.db.get_value("Job Opening", job_title, ["name", "publish", "status"], as_dict=True) if job_title else None
@@ -2175,8 +2228,12 @@ def submit_job_application(job_title, applicant_name, email_id, phone_number=Non
 		app.status = "Open"
 
 		# Ensure source exists or leave empty
-		if frappe.db.exists("Source", "Careers Website"):
-			app.source = "Careers Website"
+		# The doctype is "Job Applicant Source"; the old "Source" name raised a hidden
+		# "DocType Source not found" message on every application (BUG-17).
+		for src in ("Careers Website", "Website Listing"):
+			if frappe.db.exists("Job Applicant Source", src):
+				app.source = src
+				break
 
 		app.flags.ignore_permissions = True
 		app.flags.ignore_mandatory = True

@@ -164,7 +164,7 @@ def start_separation(employee, template=None, resignation_date=None, relieving_d
                 "activity_name": act.activity_name,
                 "role": act.role,
                 "user": act.user,
-                "begin_on": act.begin_on,
+                "begin_on": max(0, act.begin_on or 0),  # v16 rejects negative days; old templates hold -5/-3
                 "duration": act.duration,
                 "description": act.description,
                 "task_weight": act.task_weight,
@@ -177,23 +177,18 @@ def start_separation(employee, template=None, resignation_date=None, relieving_d
         # ERPNext hardcodes project name to "Employee Separation : {employee}".
         # If an old project exists, it will throw an IntegrityError.
         expected_project_name = f"Employee Separation : {employee}"
-        if frappe.db.exists("Project", expected_project_name):
-            old_proj = frappe.get_doc("Project", expected_project_name)
-            old_proj.db_set("project_name", f"{expected_project_name} - Old - {frappe.utils.now_datetime().strftime('%Y%m%d%H%M%S')}")
+        # v16 names projects PROJ-####, so match on project_name, not on the doc name.
+        for old_name in frappe.get_all("Project", filters={"project_name": expected_project_name}, pluck="name"):
+            frappe.db.set_value("Project", old_name, "project_name", f"{expected_project_name} - Old - {old_name}")
 
         sep.submit()
         frappe.db.commit()
 
-        # Generate exit token
-        token = generate_secure_token(prefix="ext_")
-        sep.db_set('exit_status_token', token)
-        sep.db_set('exit_status_token_expiry', add_to_date(now_datetime(), days=7))
-
-        # Assign manager handover task
-        _assign_manager_handover(sep)
-
-        url = get_site_exit_url(token)
-        _send_link_email(sep, url, "Separation")
+        # on_separation_submit (doc_events) already generated the token, assigned the
+        # manager handover and emailed the link on submit. Generating another here
+        # replaced the token and killed the first email's link.
+        token = frappe.db.get_value("Employee Separation", sep.name, "exit_status_token")
+        url = get_site_exit_url(token) if token else None
 
         # Optionally set relieving date on employee
         if relieving_date:
@@ -447,6 +442,10 @@ def send_exit_documents(separation, task_name):
         if not emp_doc.personal_email:
             return error_response("Employee does not have a personal_email set. Please update their profile first.")
 
+        # The task must belong to this separation, or any task could be completed from here.
+        if frappe.db.get_value("Task", task_name, "project") != sep_doc.project:
+            return error_response("This task does not belong to the selected separation.")
+
         # 1. Generate PDFs
         from frappe.utils.pdf import get_pdf
         relieving_pdf = get_pdf(_get_letter_html("Relieving", sep_doc, emp_doc))
@@ -486,7 +485,7 @@ def send_exit_documents(separation, task_name):
 
         frappe.sendmail(
             recipients=[emp_doc.personal_email],
-            cc=["hr@erp.standardtouch.com"],
+            cc=get_hr_manager_emails(),
             subject=f"Exit Documents - {emp_doc.employee_name}",
             message=message,
             attachments=attachments,
@@ -529,6 +528,21 @@ def mark_employee_left(employee, relieving_date=None):
         })
         if active_sep:
             return error_response("Cannot mark as Left — the separation pipeline is not yet completed.")
+
+        # db_set skips Employee validation, so require a completed separation here
+        # instead: an employee with none must not be markable as Left.
+        done_sep = frappe.db.get_value(
+            "Employee Separation",
+            {"employee": employee, "docstatus": 1, "boarding_status": "Completed"},
+            ["name", "rehire_eligible"], as_dict=True, order_by="creation desc",
+        ) if frappe.get_meta("Employee Separation").has_field("rehire_eligible") else frappe.db.get_value(
+            "Employee Separation", {"employee": employee, "docstatus": 1, "boarding_status": "Completed"},
+            ["name"], as_dict=True, order_by="creation desc",
+        )
+        if not done_sep:
+            return error_response("Cannot mark as Left: no completed separation exists for this employee.")
+        if done_sep.get("rehire_eligible") is not None and frappe.get_meta("Employee").has_field("rehire_eligible"):
+            emp_doc.db_set("rehire_eligible", done_sep.get("rehire_eligible"))
 
         emp_doc.db_set('status', 'Left')
         emp_doc.db_set('relieving_date', getdate(relieving_date) if relieving_date else getdate(nowdate()))

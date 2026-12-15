@@ -22,8 +22,11 @@ add_to_apps_screen = [
 # ----------------------------
 website_route_rules = [
 	{"from_route": "/hr-ops/<path:app_path>", "to_route": "hr-ops"},
+	{"from_route": "/careers", "to_route": "hr-ops"},
 	{"from_route": "/careers/<path:app_path>", "to_route": "hr-ops"},
 ]
+
+before_request = ["st_automation.api.guard.enforce"]
 
 # Installation & Migrations
 # --------------------------
