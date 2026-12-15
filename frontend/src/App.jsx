@@ -880,6 +880,8 @@ export function AppContent() {
               isLoading={isPayrollLoading}
               month={month}
               year={year}
+              setMonth={setMonth}
+              setYear={setYear}
               onRefresh={loadPayroll}
             />
           )}

@@ -140,10 +140,22 @@ export function QuickAddApplicantModal({ isOpen, onClose, onAdd, jobOpenings = [
                 type="tel"
                 inputMode="numeric"
                 pattern="[0-9]*"
-                maxLength={15}
-                placeholder="9876543210"
+                maxLength={20}
+                placeholder="9876543210 or +44 7911 123456"
                 value={formData.phone_number}
-                onChange={(e) => setField('phone_number', e.target.value.replace(/\D/g, ''))}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (raw.trim().startsWith('+')) {
+                    const d = raw.replace(/\D/g, '');
+                    const hit = [...COUNTRY_CODES].map((c) => c.code).filter((c) => d.startsWith(c.slice(1))).sort((a, b) => b.length - a.length)[0];
+                    if (hit && d.length > hit.length - 1) {
+                      setField('country_code', hit);
+                      setField('phone_number', d.slice(hit.length - 1));
+                      return;
+                    }
+                  }
+                  setField('phone_number', raw.replace(/\D/g, ''));
+                }}
                 onBlur={() => blurField('phone_number')}
                 aria-invalid={!!errors.phone_number}
                 className={inputClass('phone_number')}

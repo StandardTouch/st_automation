@@ -8,7 +8,7 @@ import { Button } from '../../components/common/Button';
 import { Modal } from '../../components/common/Modal';
 import { formatCurrency, formatDate, callApi } from '../../api/client';
 
-export function SalarySlipsView({ slips = [], isLoading, month, year, onRefresh }) {
+export function SalarySlipsView({ slips = [], isLoading, month, year, setMonth, setYear, onRefresh }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSlipForPreview, setSelectedSlipForPreview] = useState(null);
   const [downloadingSlip, setDownloadingSlip] = useState(null);
@@ -92,6 +92,21 @@ export function SalarySlipsView({ slips = [], isLoading, month, year, onRefresh 
             Preview branded salary slips, verify net payout calculations, and deliver payslips.
           </p>
         </div>
+
+        {setMonth && setYear && (
+          <div className="flex gap-2" role="group" aria-label="Salary period">
+            <select aria-label="Month" value={month} onChange={(e) => setMonth(Number(e.target.value))}
+              className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-brand-black dark:text-slate-50">
+              {['January','February','March','April','May','June','July','August','September','October','November','December'].map((n, i) => (
+                <option key={n} value={i + 1}>{n}</option>
+              ))}
+            </select>
+            <select aria-label="Year" value={year} onChange={(e) => setYear(Number(e.target.value))}
+              className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm font-semibold text-brand-black dark:text-slate-50">
+              {Array.from({ length: 6 }, (_, i) => new Date().getFullYear() + 1 - i).map((y) => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </div>
+        )}
 
         {/* Search Input */}
         <div className="relative w-full sm:w-72">

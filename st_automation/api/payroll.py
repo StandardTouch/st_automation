@@ -396,6 +396,15 @@ def get_payroll_dashboard_summary(company=None, month=None, year=None):
 		return error_response("Error loading payroll dashboard summary", e)
 
 
+# BUG-14: components the bonus screens offer; created on demand so the dropdowns never hit "Could not find Salary Component".
+_BONUS_COMPONENTS = ("Incentive", "Performance Bonus", "Commission", "Festival Bonus", "Bonus")
+
+
+def _ensure_bonus_component(name):
+	if name in _BONUS_COMPONENTS and not frappe.db.exists("Salary Component", name):
+		frappe.get_doc({"doctype": "Salary Component", "salary_component": name, "type": "Earning"}).insert(ignore_permissions=True)
+
+
 @frappe.whitelist()
 def quick_add_incentive(employee, amount, salary_component=None, payroll_date=None, notes=None,
                           is_recurring=0, from_date=None, to_date=None):
@@ -435,6 +444,8 @@ def quick_add_incentive(employee, amount, salary_component=None, payroll_date=No
 			)
 			# Look for Incentive / Bonus or pick first
 			salary_component = next((c for c in components if "incentive" in c.lower() or "bonus" in c.lower()), components[0] if components else "Incentive")
+
+		_ensure_bonus_component(salary_component)
 
 		# Create Additional Salary document
 		doc = frappe.new_doc("Additional Salary")
@@ -503,9 +514,10 @@ def bulk_add_incentives(incentives):
 			return error_response("No bonus entries were recorded. " + " | ".join(errors[:3]))
 
 		# Default component may not exist on a fresh site.
-		if not frappe.db.exists("Salary Component", "Incentive"):
-			frappe.get_doc({"doctype": "Salary Component", "salary_component": "Incentive", "type": "Earning"}).insert(ignore_permissions=True)
+		for _c in {i.get("component") or "Incentive" for i in incentives}:
+			_ensure_bonus_component(_c)
 
+		frappe.db.savepoint("bulk_incentives")  # all-or-nothing (BUG-14): any failing row undoes the rest
 		for idx, item in enumerate(incentives):
 			emp = item.get("employee")
 			amt = safe_float(item.get("amount"))
@@ -534,12 +546,11 @@ def bulk_add_incentives(incentives):
 			except Exception as row_err:
 				errors.append(f"Employee {emp}: {str(row_err)}")
 
-		frappe.db.commit()
-		if not created_records:
-			return error_response("No bonus entries were recorded. " + " | ".join(errors[:3]))
-		msg = f"Successfully recorded {len(created_records)} bonus entries!"
 		if errors:
-			msg += f" {len(errors)} row(s) failed: " + " | ".join(errors[:3])
+			frappe.db.rollback(save_point="bulk_incentives")
+			return error_response("No bonus entries were recorded. Fix these rows and submit again: " + " | ".join(errors[:3]))
+		frappe.db.commit()
+		msg = f"Successfully recorded {len(created_records)} bonus entries!"
 		return success_response({
 			"created_count": len(created_records),
 			"errors": errors
@@ -1347,8 +1358,9 @@ def get_salary_slips_summary(company=None, month=None, year=None, employee=None)
 		# BUG-16: honour an explicit month/year; with neither, keep listing all periods.
 		if month or year:
 			start_date = getdate(f"{y}-{m:02d}-01")
-			filters["start_date"] = [">=", start_date]
-			filters["end_date"] = ["<=", get_last_day(start_date)]
+			# overlap, not containment: a slip whose period straddles the month edge still belongs to it
+			filters["start_date"] = ["<=", get_last_day(start_date)]
+			filters["end_date"] = [">=", start_date]
 
 		# Role-based filtering: HR staff see everyone's slips, everyone else
 		# only their own. This previously only recognized "HR Manager" —

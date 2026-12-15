@@ -164,7 +164,7 @@ export default function InterviewFeedback() {
             <label className="block text-sm font-bold text-gray-700 dark:text-slate-200 mb-2">Recommendation</label>
             {/* Same vocabulary as the in-app scorecard (BUG-25). */}
             <div className="grid grid-cols-2 gap-3">
-              {['Strong Hire', 'Pass', 'Hold', 'Fail'].map((option) => (
+              {[['Strong Hire', 'Strong Hire'], ['Pass', 'Pass / Recommended'], ['Hold', 'Hold / Need Another Round'], ['Fail', 'Do Not Recommend']].map(([option, optionLabel]) => (
                 <button
                   key={option}
                   type="button"
@@ -175,7 +175,7 @@ export default function InterviewFeedback() {
                       : 'border-gray-200 dark:border-slate-700 text-gray-600 dark:text-slate-300 hover:border-gray-400'
                   }`}
                 >
-                  {option}
+                  {optionLabel}
                 </button>
               ))}
             </div>

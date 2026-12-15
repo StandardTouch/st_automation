@@ -60,7 +60,11 @@ doc_events = {
 	"Employee Separation": {
 		"on_submit": "st_automation.api.exit.on_separation_submit"
 	},
+	"Payroll Entry": {
+		"validate": "st_automation.api.salary_slip.block_overlapping_payroll_entry"
+	},
 	"Salary Slip": {
+		"validate": "st_automation.api.salary_slip.block_overlapping_slip",
 		"before_save": "st_automation.api.salary_slip.before_save"
 	}
 }
