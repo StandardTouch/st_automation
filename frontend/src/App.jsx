@@ -220,22 +220,24 @@ export function AppContent() {
   const loadRecruitment = useCallback(async () => {
     setIsRecruitmentLoading(true);
     try {
-      const [pipeRes, jobsRes, intRes, deptRes] = await Promise.all([
+      const [pipeRes, jobsRes, intRes, deptRes] = await Promise.allSettled([
         recruitmentApi.getPipeline(selectedJob, searchQuery, selectedCompany),
         recruitmentApi.getJobOpenings(selectedCompany),
         recruitmentApi.getMyInterviews(),
         recruitmentApi.getDepartments(selectedCompany),
       ]);
-      setPipelineData(pipeRes.data);
-      setActiveApplicant((prev) => {
-        if (!prev) return null;
-        const all = Object.values(pipeRes.data?.board || {}).flat();
-        const found = all.find((a) => a.name === prev.name);
-        return found ? { ...prev, ...found } : prev;
-      });
-      setJobOpenings(jobsRes.data?.job_openings || []);
-      setDepartments(deptRes.data?.departments || []);
-      setMyInterviews(intRes.data?.interviews || []);
+      if (pipeRes.status === 'fulfilled') {
+        setPipelineData(pipeRes.value.data);
+        setActiveApplicant((prev) => {
+          if (!prev) return null;
+          const all = Object.values(pipeRes.value.data?.board || {}).flat();
+          const found = all.find((a) => a.name === prev.name);
+          return found ? { ...prev, ...found } : prev;
+        });
+      }
+      if (jobsRes.status === 'fulfilled') setJobOpenings(jobsRes.value.data?.job_openings || []);
+      if (deptRes.status === 'fulfilled') setDepartments(deptRes.value.data?.departments || []);
+      if (intRes.status === 'fulfilled') setMyInterviews(intRes.value.data?.interviews || []);
     } catch (err) {
       console.error('Error loading recruitment data', err);
     } finally {

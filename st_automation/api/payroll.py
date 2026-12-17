@@ -1557,9 +1557,21 @@ def get_salary_slip_print_html(salary_slip):
 		if not frappe.db.exists("Salary Slip", salary_slip):
 			return error_response("Salary Slip not found.")
 		
-		# Ensure permissions
-		slip_doc = frappe.get_doc("Salary Slip", salary_slip)
-		html = frappe.get_print("Salary Slip", salary_slip)
+		roles = set(frappe.get_roles(frappe.session.user))
+		is_hr = bool(roles & {"System Manager", "HR Manager", "HR User", "Payroll Manager"})
+		if is_hr:
+			slip_doc = frappe.get_doc("Salary Slip", salary_slip, ignore_permissions=True)
+		else:
+			slip_doc = frappe.get_doc("Salary Slip", salary_slip)
+			emp = frappe.db.get_value("Employee", {"user_id": frappe.session.user}, "name")
+			if slip_doc.employee != emp or slip_doc.docstatus != 1:
+				return error_response("Not permitted to view this Salary Slip.")
+		prev_ignore = getattr(frappe.flags, "ignore_permissions", False)
+		frappe.flags.ignore_permissions = True
+		try:
+			html = frappe.get_print("Salary Slip", salary_slip, doc=slip_doc)
+		finally:
+			frappe.flags.ignore_permissions = prev_ignore
 		
 		return success_response({
 			"html": html,

@@ -35,6 +35,8 @@ def submit_feedback(feedback_type, feedback, rating=5, title=None, is_anonymous=
 		frappe.throw("Rating must be a whole number from 1 to 5.")
 
 	# Auto-generate title if missing
+	if title and len(title.strip()) > 140:
+		frappe.throw("Title is too long (maximum 140 characters).")
 	if not title:
 		clean_snippet = (feedback or "").strip()
 		title = clean_snippet[:50] + "..." if len(clean_snippet) > 50 else clean_snippet
@@ -88,6 +90,8 @@ def submit_feedback(feedback_type, feedback, rating=5, title=None, is_anonymous=
 		doc.department = None
 
 	doc.insert(ignore_permissions=True)
+	if is_anon and doc.employee:
+		doc.db_set("employee", None, update_modified=False)
 	frappe.db.commit()
 
 	return {
