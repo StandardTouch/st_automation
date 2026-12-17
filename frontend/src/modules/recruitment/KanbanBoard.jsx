@@ -110,7 +110,7 @@ export function KanbanBoard({
             >
               <option value="all">All Job Openings</option>
               {jobOpenings.map((job) => (
-                <option key={job.name} value={job.job_title || job.name}>
+                <option key={job.name} value={job.name}>
                   {job.job_title || job.name}
                 </option>
               ))}

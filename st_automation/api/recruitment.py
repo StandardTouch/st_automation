@@ -894,20 +894,19 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 		interview_doc.to_time = sched_time + timedelta(minutes=30)
 		interview_doc.status = "Pending"
 		
-		# Add Interviewers to child table
-		for emp in interviewers:
+		# Add Interviewers to child table (deduplicated)
+		seen_users = set()
+		for emp in dict.fromkeys(interviewers):
 			user_id = frappe.db.get_value("Employee", emp, "user_id")
-			if user_id:
+			if not user_id:
+				email = frappe.db.get_value("Employee", emp, "company_email") or frappe.db.get_value("Employee", emp, "personal_email")
+				if email and frappe.db.exists("User", email):
+					user_id = email
+			if user_id and user_id not in seen_users:
+				seen_users.add(user_id)
 				interview_doc.append("interview_details", {
 					"interviewer": user_id
 				})
-			else:
-				# Fallback: if no user_id, check if employee has email and find user by email
-				email = frappe.db.get_value("Employee", emp, "company_email") or frappe.db.get_value("Employee", emp, "personal_email")
-				if email and frappe.db.exists("User", email):
-					interview_doc.append("interview_details", {
-						"interviewer": email
-					})
 			
 		# Optional: add a custom field or append to remarks to denote the round
 		interview_doc.flags.ignore_permissions = True
@@ -1432,11 +1431,9 @@ def submit_interview_feedback(interview_id, rating, recommendation, comments, sc
 			# No token and no logged-in session — neither authorization path applies.
 			return error_response("Not permitted. This feedback link may be invalid.")
 		else:
-			# Logged-in path: only an assigned interviewer or an HR admin may score.
+			# Logged-in path: only an assigned interviewer may score.
 			assigned = [d.interviewer for d in frappe.get_all("Interview Detail", filters={"parent": interview.name}, fields=["interviewer"])]
-			roles = set(frappe.get_roles(frappe.session.user))
-			is_admin = frappe.session.user == "Administrator" or bool(roles & {"System Manager", "HR Manager"})
-			if frappe.session.user not in assigned and not is_admin:
+			if frappe.session.user not in assigned:
 				return error_response("You are not assigned to this interview, so you cannot submit feedback for it.")
 			if frappe.db.exists("Comment", {"reference_doctype": "Interview", "reference_name": interview.name, "content": ["like", f"Feedback from {frappe.session.user}:%"]}):
 				return error_response("You have already submitted feedback for this interview.")
@@ -1568,6 +1565,7 @@ def record_decision(applicant_id, decision, notes=None, salary_offered=None, des
 			if frappe.db.exists("DocType", "Job Offer"):
 				try:
 					offer = frappe.new_doc("Job Offer")
+					offer.employee = None
 					offer.job_applicant = doc.name
 					offer.applicant_name = doc.applicant_name
 					offer.applicant_email = doc.email_id
@@ -1977,6 +1975,7 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 			# an unresolvable Designation) — create one now instead of
 			# leaving the HR admin at a dead end with nothing to send.
 			offer = frappe.new_doc("Job Offer")
+			offer.employee = None
 			offer.job_applicant = app_doc.name
 			offer.applicant_name = app_doc.applicant_name
 			offer.applicant_email = app_doc.email_id

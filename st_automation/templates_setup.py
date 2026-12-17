@@ -11,7 +11,7 @@ def create_default_templates():
 
 def create_onboarding_template(company):
     template_name = f"Standard Onboarding - {company}"
-    if frappe.db.exists("Employee Onboarding Template", template_name):
+    if frappe.db.exists("Employee Onboarding Template", {"title": template_name}):
         return
 
     doc = frappe.new_doc("Employee Onboarding Template")

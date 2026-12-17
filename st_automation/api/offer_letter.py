@@ -299,6 +299,8 @@ def create_or_update_offer_letter(
 			offer.applicant_email = email or app_doc.email_id
 			offer.candidate_name = offer.applicant_name
 		else:
+			if not email:
+				return error_response("Candidate email is required to generate an offer.")
 			offer.applicant_name = candidate_name
 			offer.applicant_email = email
 			offer.candidate_name = candidate_name

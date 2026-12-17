@@ -9,11 +9,21 @@ import re
 import frappe
 
 PREFIX = "st_automation.api."
-# Same roles that auth.get_current_user_profile maps to is_hr_admin / is_recruiter.
-STAFF_ROLES = {"System Manager", "HR Manager", "HR User", "Payroll Manager", "Recruitment Manager"}
+# HR-only roles vs module-specific manager roles
+HR_ROLES = {"System Manager", "HR Manager", "HR User"}
 
-# Every endpoint in these modules is HR-only except the names in OPEN_TO_LOGGED_IN.
-STAFF_MODULES = {"payroll", "salary_structure", "template", "diagnostics", "onboarding", "exit", "recruitment", "offer_letter", "feedback"}
+# Every endpoint in these modules is gated to its allowed roles except OPEN_TO_LOGGED_IN.
+MODULE_ROLES = {
+	"payroll": HR_ROLES | {"Payroll Manager"},
+	"salary_structure": HR_ROLES | {"Payroll Manager"},
+	"recruitment": HR_ROLES | {"Recruitment Manager"},
+	"offer_letter": HR_ROLES | {"Recruitment Manager"},
+	"template": HR_ROLES,
+	"diagnostics": HR_ROLES,
+	"onboarding": HR_ROLES,
+	"exit": HR_ROLES,
+	"feedback": HR_ROLES,
+}
 
 # module.function endpoints any logged-in user may call (own data / guest-token flows).
 OPEN_TO_LOGGED_IN = {
@@ -44,10 +54,10 @@ def enforce():
 	if not match or not match.group(1).startswith(PREFIX):
 		return
 	parts = match.group(1)[len(PREFIX):].split(".")
-	if len(parts) != 2 or parts[0] not in STAFF_MODULES or ".".join(parts) in OPEN_TO_LOGGED_IN:
+	if len(parts) != 2 or parts[0] not in MODULE_ROLES or ".".join(parts) in OPEN_TO_LOGGED_IN:
 		return
 	if frappe.session.user == "Guest":
 		return  # Frappe's own allow_guest check rejects guests for non-guest functions
-	if STAFF_ROLES & set(frappe.get_roles()):
+	if MODULE_ROLES[parts[0]] & set(frappe.get_roles()):
 		return
 	frappe.throw("Not permitted", frappe.PermissionError)
