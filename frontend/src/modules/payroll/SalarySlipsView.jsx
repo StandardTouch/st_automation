@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   FileText, Download, Eye, Mail, Search, 
   ExternalLink, CheckCircle2, DollarSign, Printer
@@ -11,6 +11,17 @@ import { formatCurrency, formatDate, callApi } from '../../api/client';
 export function SalarySlipsView({ slips = [], isLoading, month, year, setMonth, setYear, onRefresh }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSlipForPreview, setSelectedSlipForPreview] = useState(null);
+  // Preview through our own endpoint: Frappe's /printview rejects staff who hold a User Permission (RT3-02).
+  const [previewHtml, setPreviewHtml] = useState('');
+  useEffect(() => {
+    setPreviewHtml('');
+    if (!selectedSlipForPreview) return undefined;
+    let live = true;
+    callApi('st_automation.api.payroll.get_salary_slip_print_html', { salary_slip: selectedSlipForPreview.name })
+      .then((r) => live && setPreviewHtml(r.data.html))
+      .catch((e) => live && setPreviewHtml(`<p style="font:14px sans-serif;padding:16px">${e.message}</p>`));
+    return () => { live = false; };
+  }, [selectedSlipForPreview]);
   const [downloadingSlip, setDownloadingSlip] = useState(null);
 
   const handlePrintSlip = async (slip) => {
@@ -206,7 +217,7 @@ export function SalarySlipsView({ slips = [], isLoading, month, year, setMonth, 
           <div className="space-y-4">
             <div className="h-[600px] w-full rounded-xl bg-gray-50 dark:bg-slate-900 border border-gray-200 dark:border-slate-700 overflow-hidden">
               <iframe
-                src={selectedSlipForPreview.pdf_url}
+                srcDoc={previewHtml || '<p style="font:14px sans-serif;padding:16px">Loading…</p>'}
                 title="Salary Slip PDF"
                 className="w-full h-full border-0 bg-white dark:bg-slate-800"
               />

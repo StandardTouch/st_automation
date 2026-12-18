@@ -8,6 +8,8 @@ def after_install():
 	setup_roles()
 	setup_custom_fields()
 	setup_default_settings()
+	setup_exit_letters()
+	setup_task_share()
 	create_default_templates()
 
 
@@ -16,6 +18,8 @@ def after_migrate():
 	setup_roles()
 	setup_custom_fields()
 	setup_default_settings()
+	setup_exit_letters()
+	setup_task_share()
 	create_default_templates()
 
 
@@ -281,3 +285,59 @@ def setup_default_settings():
 
 	except Exception as e:
 		frappe.log_error(f"Error configuring default settings: {e}", "st_automation Setup")
+
+
+_RELIEVING_HTML = """
+<p>Dear {{ emp_doc.employee_name }},</p>
+<p>This has reference to your resignation letter dated {{ frappe.utils.formatdate(sep_doc.resignation_letter_date) }}.</p>
+<p>We would like to inform you that your resignation has been accepted and you are relieved from the services of <b>{{ sep_doc.company }}</b> effective from the closing hours of {{ frappe.utils.formatdate(emp_doc.relieving_date or frappe.utils.nowdate()) }}.</p>
+<p>Your full and final settlement has been processed.</p>
+<p>We wish you all the best in your future endeavors.</p>
+            """
+
+_EXPERIENCE_HTML = """
+<p>TO WHOMSOEVER IT MAY CONCERN</p>
+<br>
+<p>This is to certify that <b>{{ emp_doc.employee_name }}</b> was employed with <b>{{ sep_doc.company }}</b> as a <b>{{ sep_doc.designation }}</b> from {{ frappe.utils.formatdate(emp_doc.date_of_joining) }} to {{ frappe.utils.formatdate(emp_doc.relieving_date or frappe.utils.nowdate()) }}.</p>
+<p>During their tenure with us, we found them to be professional, diligent, and hardworking.</p>
+<p>We wish them success in all future assignments.</p>
+            """
+
+
+def setup_exit_letters():
+	"""Exit Letter Template DocType, the "Exit Documents" task type and default letters.
+	Created here so a clean install has them (RT3-04); idempotent."""
+	if not frappe.db.exists("DocType", "Exit Letter Template"):
+		frappe.get_doc({
+			"doctype": "DocType",
+			"name": "Exit Letter Template",
+			"module": frappe.db.get_value("Module Def", {"app_name": "st_automation"}, "name") or "stautomation",
+			"custom": 1,
+			"naming_rule": "By fieldname",
+			"autoname": "field:title",
+			"fields": [
+				{"fieldname": "title", "fieldtype": "Data", "label": "Title", "reqd": 1, "unique": 1},
+				{"fieldname": "letter_type", "fieldtype": "Select", "label": "Letter Type", "options": "Relieving\nExperience", "reqd": 1},
+				{"fieldname": "company", "fieldtype": "Link", "label": "Company", "options": "Company", "reqd": 1},
+				{"fieldname": "template_html", "fieldtype": "Text Editor", "label": "Template HTML", "reqd": 1},
+			],
+			"permissions": [{"role": "HR Manager", "read": 1, "write": 1, "create": 1, "delete": 1}],
+		}).insert(ignore_permissions=True)
+
+	if not frappe.db.exists("Task Type", "Exit Documents"):
+		frappe.get_doc({"doctype": "Task Type", "name": "Exit Documents"}).insert(ignore_permissions=True)
+
+	for company in frappe.get_all("Company", pluck="name"):
+		for label, letter_type, html in (("Relieving", "Relieving", _RELIEVING_HTML), ("Experience", "Experience", _EXPERIENCE_HTML)):
+			title = f"Default {label} Letter - {company}"
+			if not frappe.db.exists("Exit Letter Template", title):
+				frappe.get_doc({"doctype": "Exit Letter Template", "title": title, "letter_type": letter_type,
+					"company": company, "template_html": html}).insert(ignore_permissions=True)
+
+
+def setup_task_share():
+	"""RT3-03: assigning a Task shares it, and the HR roles have no share right on Task."""
+	from frappe.permissions import add_permission, update_permission_property
+	for role in ("HR Manager", "HR User"):
+		add_permission("Task", role, 0)
+		update_permission_property("Task", role, 0, "share", 1)

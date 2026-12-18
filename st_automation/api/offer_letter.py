@@ -554,6 +554,10 @@ def onboard_from_offer(offer_name):
 
 		offer = frappe.get_doc("Job Offer", offer_name)
 
+		# RT3-05: hiring only follows an accepted offer.
+		if offer.status != "Accepted":
+			return error_response(f"Offer is '{offer.status}'. Mark it Accepted before onboarding the employee.")
+
 		# Check if already linked to employee
 		existing_emp_id = getattr(offer, "employee", None)
 		if existing_emp_id and frappe.db.exists("Employee", existing_emp_id):
@@ -617,7 +621,9 @@ def onboard_from_offer(offer_name):
 		finally:
 			frappe.flags.ignore_permissions = False
 
-		# Link employee back to offer
+		# Link employee back to offer. Employee hooks may have touched the offer, so reload first
+		# or Frappe reports "modified after you opened it" even though everything worked (RT3-05).
+		offer.reload()
 		offer.employee = emp.name
 		offer.status = "Accepted"
 		offer.save(ignore_permissions=True)
@@ -1069,3 +1075,14 @@ def render_standardtouch_offer_letter_html(offer):
 	</html>
 	"""
 	return html
+
+
+def clear_default_employee(doc, method=None):
+	"""RT3-01: Frappe re-applies the HR user's own Employee default to an empty Link on insert.
+	Keep the link only when the offer really is for that employee (matching email)."""
+	if not doc.employee:
+		return
+	emails = frappe.db.get_value("Employee", doc.employee, ["personal_email", "company_email"]) or ()
+	if not doc.applicant_email or doc.applicant_email not in emails:
+		doc.employee = None
+		frappe.db.set_value("Job Offer", doc.name, "employee", None, update_modified=False)

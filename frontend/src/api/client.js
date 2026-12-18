@@ -47,6 +47,25 @@ export async function uploadFile(file, { isPrivate = true, doctype, docname } = 
   return data.message;
 }
 
+// Server messages are HTML (<p>, <strong>); show them as plain text (RT3-07).
+export function plainText(msg) {
+  const el = document.createElement('div');
+  el.innerHTML = String(msg ?? '');
+  return (el.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
+// Pages that guests may open (tokens, careers, booking); everything else needs a login.
+export function isPublicRoute() {
+  const q = new URLSearchParams(window.location.search);
+  const here = window.location.pathname + window.location.hash;
+  return ['token', 'onboarding_token', 'exit_token'].some((k) => q.has(k)) || /careers|book-slot|interview-feedback/.test(here);
+}
+
+export function redirectToLogin() {
+  const back = encodeURIComponent(window.location.pathname + window.location.hash);
+  window.location.assign(`/login?redirect-to=${back}`);
+}
+
 export async function callApi(methodPath, params = {}, httpMethod = 'POST') {
   try {
     const isGet = httpMethod.toUpperCase() === 'GET';
@@ -81,10 +100,15 @@ export async function callApi(methodPath, params = {}, httpMethod = 'POST') {
     const data = await response.json();
 
     if (!response.ok) {
-      const errorMsg = data._server_messages 
-        ? parseServerMessages(data._server_messages) 
+      const raw = data._server_messages
+        ? parseServerMessages(data._server_messages)
         : data.message || data.exception || `Request failed with status ${response.status}`;
-      throw new Error(errorMsg);
+      // A guest hitting a protected method means the session ended: send them to login.
+      if ((response.status === 401 || response.status === 403) && /login to access/i.test(plainText(raw)) && !isPublicRoute()) {
+        redirectToLogin();
+        throw new Error('Your session has expired. Please log in again.');
+      }
+      throw new Error(plainText(raw));
     }
 
     // Frappe returns { message: { status: 'success', data: ... } } for this app's own
