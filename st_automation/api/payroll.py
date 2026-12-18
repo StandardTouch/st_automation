@@ -1165,6 +1165,7 @@ def submit_payroll(payroll_entry_id):
 					# Link to payroll entry if orphaned
 					if not slip_doc.payroll_entry:
 						slip_doc.payroll_entry = payroll_entry.name
+					slip_doc.flags.ignore_permissions = True  # staff-only endpoint; User Permissions on the HR user's own Employee must not block it (RT3-02)
 					slip_doc.submit()
 					submitted += 1
 
@@ -1286,7 +1287,7 @@ def submit_payroll(payroll_entry_id):
 				else:
 					skipped += 1
 			except Exception as e:
-				err_msg = str(e)
+				err_msg = str(e) or type(e).__name__
 				# If already exists error, skip gracefully
 				if "already exists" in err_msg or "duplicate" in err_msg.lower():
 					skipped += 1
@@ -1566,12 +1567,14 @@ def get_salary_slip_print_html(salary_slip):
 			emp = frappe.db.get_value("Employee", {"user_id": frappe.session.user}, "name")
 			if slip_doc.employee != emp or slip_doc.docstatus != 1:
 				return error_response("Not permitted to view this Salary Slip.")
-		prev_ignore = getattr(frappe.flags, "ignore_permissions", False)
-		frappe.flags.ignore_permissions = True
+		# Frappe's print check reads ignore_print_permissions, not ignore_permissions (RT3-02).
+		# Access was already decided above: staff see any slip, others only their own submitted one.
+		prev_ignore = getattr(frappe.flags, "ignore_print_permissions", False)
+		frappe.flags.ignore_print_permissions = True
 		try:
 			html = frappe.get_print("Salary Slip", salary_slip, doc=slip_doc)
 		finally:
-			frappe.flags.ignore_permissions = prev_ignore
+			frappe.flags.ignore_print_permissions = prev_ignore
 		
 		return success_response({
 			"html": html,

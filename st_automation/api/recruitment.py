@@ -508,6 +508,10 @@ def attach_resume(applicant_id, resume_attachment):
 			return error_response("You do not have permission to attach resumes.")
 		if not resume_attachment or not str(resume_attachment).startswith(("/files/", "/private/files/")):
 			return error_response("Invalid resume file reference.")
+		# RT3-08: must be a real uploaded file that is unattached or already belongs to this applicant.
+		f = frappe.db.get_value("File", {"file_url": resume_attachment}, ["attached_to_doctype", "attached_to_name"], as_dict=True)
+		if not f or (f.attached_to_name and (f.attached_to_doctype, f.attached_to_name) != ("Job Applicant", applicant_id)):
+			return error_response("That file does not exist or belongs to another record.")
 		frappe.db.set_value("Job Applicant", applicant_id, "resume_attachment", resume_attachment)
 		frappe.db.commit()
 		return success_response({"resume_attachment": resume_attachment}, message="Resume attached.")
@@ -1130,6 +1134,12 @@ def get_applicant_interviews(applicant_id):
 			filters={"job_applicant": applicant_id},
 			fields=["name", "job_opening", "scheduled_on", "from_time", "status", "creation"]
 		)
+
+		# RT3-06: feedback is staff-only; an assigned interviewer sees just their own interviews.
+		from st_automation.api.guard import MODULE_ROLES
+		if not set(frappe.get_roles()) & MODULE_ROLES["recruitment"]:
+			mine = set(frappe.get_all("Interview Detail", filters={"interviewer": frappe.session.user}, pluck="parent"))
+			interviews = [i for i in interviews if i.name in mine]
 
 		# For each interview, we can find the assigned interviewers from Interview Detail
 		for iv in interviews:

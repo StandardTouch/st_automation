@@ -42,6 +42,7 @@ OPEN_TO_LOGGED_IN = {
 	"onboarding.get_employee_status", "exit.get_employee_status",
 }
 
+READ_PREFIXES = ("get_", "preview_", "check_", "search_", "list_")
 _PATH = re.compile(r"^/api/(?:v\d+/)?method/(.+?)/?$")
 
 
@@ -54,6 +55,10 @@ def enforce():
 	if not match or not match.group(1).startswith(PREFIX):
 		return
 	parts = match.group(1)[len(PREFIX):].split(".")
+	# RT3-09: only read endpoints may be called with GET; a link or image tag must never write.
+	if request.method == "GET" and not parts[-1].startswith(READ_PREFIXES):
+		from werkzeug.exceptions import MethodNotAllowed
+		raise MethodNotAllowed(["POST"])
 	if len(parts) != 2 or parts[0] not in MODULE_ROLES or ".".join(parts) in OPEN_TO_LOGGED_IN:
 		return
 	if frappe.session.user == "Guest":

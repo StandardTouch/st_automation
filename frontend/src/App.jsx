@@ -10,7 +10,7 @@ import { recruitmentApi } from './api/recruitmentApi';
 import { payrollApi } from './api/payrollApi';
 import { onboardingApi } from './api/onboardingApi';
 import { exitApi } from './api/exitApi';
-import { uploadFile } from './api/client';
+import { uploadFile, isPublicRoute, redirectToLogin } from './api/client';
 
 // Onboarding & Exit Views
 import { OnboardingPipelineView } from './modules/onboarding/OnboardingPipelineView';
@@ -178,6 +178,7 @@ export function AppContent() {
     const loadProfile = async () => {
       try {
         const res = await diagnosticsApi.getUserProfile();
+        if (res.data?.is_logged_in === false && !isPublicRoute()) { redirectToLogin(); return; }
         setUserProfile(res.data);
         if (res.data?.default_company) {
           setSelectedCompany(res.data.default_company);
@@ -776,7 +777,7 @@ export function AppContent() {
           {activeTab === 'offer-letters' && (
             <OfferLettersView
               offers={offerLetters}
-              isHR={userProfile?.is_hr_admin || userProfile?.is_system_manager}
+              isHR={userProfile?.is_hr_admin || userProfile?.is_system_manager || userProfile?.is_recruiter}
               isLoading={isOfferLettersLoading}
               onRefresh={loadOfferLetters}
               selectedCompany={selectedCompany}

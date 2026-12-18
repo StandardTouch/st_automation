@@ -23,7 +23,7 @@ export function buildNavSections(userProfile) {
         { id: 'recruitment-pipeline', label: 'Candidate Pipeline', icon: Users, visible: isRecruiter },
         { id: 'job-openings', label: 'Job Openings', icon: Briefcase, visible: isRecruiter },
         { id: 'my-interviews', label: 'Scheduled Interviews', icon: CalendarCheck, visible: isInterviewer },
-        { id: 'offer-letters', label: isHR ? 'Offer Letters & Contracts' : 'My Offer Letter', icon: FileSignature, visible: true },
+        { id: 'offer-letters', label: isRecruiter ? 'Offer Letters & Contracts' : 'My Offer Letter', icon: FileSignature, visible: true },
       ]
     },
     {
