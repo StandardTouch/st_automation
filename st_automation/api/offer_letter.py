@@ -79,6 +79,10 @@ import json
 
 PRESETS_KEY = "st_responsibility_presets"
 
+# Recruitment Manager manages offers (guard.py grants the module); creating Employees stays HR-only.
+OFFER_STAFF_ROLES = {"System Manager", "HR Manager", "HR User", "Payroll Manager", "Recruitment Manager"}
+
+
 def _load_stored_presets():
 	"""Loads presets from DB defaults or fallback to built-in presets."""
 	try:
@@ -181,7 +185,7 @@ def get_offer_letters(company=None):
 
 		user = frappe.session.user
 		roles = set(frappe.get_roles(user))
-		is_hr = (user == "Administrator" or bool(roles & {"System Manager", "HR Manager", "HR User", "Payroll Manager"}))
+		is_hr = (user == "Administrator" or bool(roles & OFFER_STAFF_ROLES))
 
 		filters = {}
 		if company:
@@ -235,7 +239,7 @@ def get_offer_letter_detail(offer_name):
 		doc = frappe.get_doc("Job Offer", offer_name)
 		user = frappe.session.user
 		roles = set(frappe.get_roles(user))
-		is_hr = (user == "Administrator" or bool(roles & {"System Manager", "HR Manager", "HR User", "Payroll Manager"}))
+		is_hr = (user == "Administrator" or bool(roles & OFFER_STAFF_ROLES))
 
 		if not is_hr:
 			emp = frappe.db.get_value("Employee", {"user_id": user}, ["name", "personal_email", "company_email"], as_dict=True)
@@ -275,7 +279,7 @@ def create_or_update_offer_letter(
 	try:
 		user = frappe.session.user
 		roles = set(frappe.get_roles(user))
-		if user != "Administrator" and not (roles & {"System Manager", "HR Manager", "HR User", "Payroll Manager"}):
+		if user != "Administrator" and not (roles & OFFER_STAFF_ROLES):
 			frappe.throw("Permission denied: Only HR can generate offer letters.", frappe.PermissionError)
 
 		if not offer_name and email:
@@ -448,7 +452,7 @@ def update_offer_status(offer_name, status):
 	try:
 		user = frappe.session.user
 		roles = set(frappe.get_roles(user))
-		if user != "Administrator" and not (roles & {"System Manager", "HR Manager", "HR User", "Payroll Manager"}):
+		if user != "Administrator" and not (roles & OFFER_STAFF_ROLES):
 			frappe.throw("Permission denied: Only HR can change offer status.", frappe.PermissionError)
 
 		if not frappe.db.exists("Job Offer", offer_name):
