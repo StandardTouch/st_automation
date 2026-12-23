@@ -475,7 +475,7 @@ export function AppContent() {
       // was created with "No resume attached". Upload first, then pass the URL.
       const { resume_file, ...payload } = formData;
       if (resume_file) {
-        const uploaded = await uploadFile(resume_file, { isPrivate: true });
+        const uploaded = await uploadFile(resume_file, { isPrivate: false });
         payload.resume_attachment = uploaded.file_url;
       }
       const res = await recruitmentApi.quickAddApplicant(payload);

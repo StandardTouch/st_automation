@@ -183,7 +183,7 @@ export function ApplicantDetailModal({
     setResumeError('');
     setIsUploadingResume(true);
     try {
-      const uploaded = await uploadFile(file, { isPrivate: true, doctype: 'Job Applicant', docname: applicant.name });
+      const uploaded = await uploadFile(file, { isPrivate: false, doctype: 'Job Applicant', docname: applicant.name });
       const res = await recruitmentApi.attachResume(applicant.name, uploaded.file_url);
       addToast(res.message || 'Resume attached.', 'success');
       // Parent refetches the applicant so the new resume renders from props.

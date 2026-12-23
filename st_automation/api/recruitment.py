@@ -2284,7 +2284,7 @@ def submit_job_application(job_title, applicant_name, email_id, phone_number=Non
 					dt="Job Applicant",
 					dn=app.name,
 					folder="Home/Attachments",
-					is_private=1
+					is_private=0
 				)
 			except Exception:
 				err_trace = frappe.get_traceback()
