@@ -1050,11 +1050,23 @@ def _derived_stage(applicant_id):
 def get_applicant_details(applicant_id):
 	"""Returns the full applicant profile, used when opening the candidate modal directly."""
 	try:
-		if not frappe.db.exists("Job Applicant", applicant_id):
+		# Staff see everything. Anyone else must be an assigned interviewer of this
+		# applicant and gets a trimmed, read-only profile (the guard lets them in).
+		from st_automation.api.guard import MODULE_ROLES
+		is_staff = bool(set(frappe.get_roles()) & MODULE_ROLES["recruitment"])
+		if is_staff and not frappe.db.exists("Job Applicant", applicant_id):
 			return error_response("Candidate not found.")
+		if not is_staff:
+			assigned = frappe.db.sql(
+				"""select 1 from `tabInterview Detail` d join `tabInterview` i on i.name = d.parent
+				where i.job_applicant = %s and d.interviewer = %s limit 1""",
+				(applicant_id, frappe.session.user),
+			)
+			if not assigned:
+				return error_response("You are not assigned to an interview for this candidate.")
 
 		# Fetch with ignore_permissions so interviewers can load candidate profiles.
-		# The @frappe.whitelist() decorator + session authentication is the access gate.
+		# Access is gated above (staff role or assigned interviewer).
 		frappe.flags.ignore_permissions = True
 		try:
 			doc = frappe.get_doc("Job Applicant", applicant_id)
@@ -1094,6 +1106,14 @@ def get_applicant_details(applicant_id):
 			emp_name = frappe.db.get_value("Employee", {"personal_email": doc.email_id}, "name") or frappe.db.get_value("Employee", {"company_email": doc.email_id}, "name")
 			if emp_name:
 				applicant["employee"] = emp_name
+
+		if not is_staff:
+			# Interviewers get the profile and CV only: no booking token, decisions,
+			# other interviewers' feedback or linked employee.
+			for k in ("booking_token", "booking_token_expiry", "talent_pool_tag", "interview_rating_summary",
+				"booked_slot_time", "rejection_reason", "employee", "pipeline_stage", "status", "stage"):
+				applicant.pop(k, None)
+			applicant["read_only"] = True
 
 		return success_response(applicant)
 	except Exception as e:

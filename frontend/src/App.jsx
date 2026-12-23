@@ -758,7 +758,7 @@ export function AppContent() {
                   const res = await recruitmentApi.getApplicant(applicant_id);
                   if (res.data) {
                     setActiveApplicant(res.data);
-                    setOpenInSchedulingMode(true);
+                    setOpenInSchedulingMode(!res.data.read_only);
                   }
                 } catch (err) {
                   console.error('Failed to load candidate', err);

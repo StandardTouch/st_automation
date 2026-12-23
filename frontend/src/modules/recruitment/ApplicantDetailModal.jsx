@@ -343,6 +343,9 @@ export function ApplicantDetailModal({
     }
   };
 
+  // Interviewers (non-staff) get a trimmed profile flagged read_only by the API.
+  const readOnly = !!applicant.read_only;
+
   return (
     <SlideOver
       isOpen={isOpen}
@@ -353,7 +356,7 @@ export function ApplicantDetailModal({
     >
       <div className="space-y-6 pb-24">
         {/* Candidate Stage Progress Bar */}
-        {(() => {
+        {!readOnly && (() => {
           const STEPS = [
             { id: 'applied', label: 'Applied' },
             { id: 'shortlisted', label: 'Shortlisted' },
@@ -443,6 +446,7 @@ export function ApplicantDetailModal({
             </div>
           </div>
 
+          {!readOnly && (
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-xl bg-purple-50 text-purple-600 border border-purple-100">
               <Calendar className="h-4 w-4" />
@@ -452,10 +456,11 @@ export function ApplicantDetailModal({
               <Badge variant="primary">{({ applied: 'Applied', shortlisted: 'Shortlisted', interview_scheduled: 'Interview Scheduled', interview_completed: 'Interview Completed', selected: 'Selected', offer_sent: 'Offer Sent', hired: 'Hired', bench: 'Talent Pool / Bench', rejected: 'Rejected' })[applicant.pipeline_stage] || ({ Open: 'Applied', Replied: 'Shortlisted' })[applicant.stage || applicant.status] || applicant.stage || applicant.status}</Badge>
             </div>
           </div>
+          )}
         </div>
 
         {/* Rejection reason */}
-        {applicant.stage === 'Rejected' && (
+        {!readOnly && applicant.stage === 'Rejected' && (
           <div className="bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-2xl p-4">
             <span className="text-caption font-bold text-rose-700 dark:text-rose-300 block mb-1">Reason for rejection</span>
             <p className="text-sm text-gray-900 dark:text-slate-50 whitespace-pre-wrap">{applicant.rejection_reason || 'No reason was recorded.'}</p>
@@ -463,6 +468,7 @@ export function ApplicantDetailModal({
         )}
 
         {/* Emails sent to candidate & Communications */}
+        {!readOnly && (
         <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl p-5 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-gray-900 dark:text-slate-50 flex items-center gap-2">
@@ -525,6 +531,7 @@ export function ApplicantDetailModal({
             </div>
           )}
         </div>
+        )}
 
         {/* Existing Scheduled Interviews */}
         {scheduledInterviews.length > 0 && (
@@ -605,8 +612,8 @@ export function ApplicantDetailModal({
                             Submit Feedback
                           </Button>
                         )}
-                        <Button variant="secondary" onClick={() => startEditInterview(iv)}>Reschedule / Edit</Button>
-                        <Button variant="danger" onClick={() => cancelInterview(iv)}>Cancel Interview</Button>
+                        {!readOnly && <Button variant="secondary" onClick={() => startEditInterview(iv)}>Reschedule / Edit</Button>}
+                        {!readOnly && <Button variant="danger" onClick={() => cancelInterview(iv)}>Cancel Interview</Button>}
                       </div>
                     )
                   )}
@@ -632,7 +639,7 @@ export function ApplicantDetailModal({
         )}
 
         {/* Schedule 3-Round Interview Section (Shows if Shortlisted/Replied) */}
-        {applicant.stage === 'Replied' && (
+        {!readOnly && applicant.stage === 'Replied' && (
           <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl p-5 shadow-sm">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
@@ -774,6 +781,7 @@ export function ApplicantDetailModal({
                   <span>Open</span>
                   <ExternalLink className="h-3 w-3" />
                 </a>
+                {!readOnly && (<>
                 <span className="text-gray-300 dark:text-slate-600">|</span>
                 <label className="inline-flex items-center gap-1 text-xs font-semibold text-gray-600 hover:text-gray-900 dark:text-slate-300 dark:hover:text-white cursor-pointer transition-colors" title="Replace resume">
                   <Upload className="h-3 w-3" />
@@ -798,6 +806,7 @@ export function ApplicantDetailModal({
                   <Trash2 className="h-3 w-3" />
                   <span>{isRemovingResume ? 'Removing...' : 'Clear'}</span>
                 </button>
+                </>)}
               </div>
             )}
           </div>
@@ -842,6 +851,7 @@ export function ApplicantDetailModal({
                     <ExternalLink className="h-3.5 w-3.5" />
                     <span>Open</span>
                   </a>
+                  {!readOnly && (<>
                   <label className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-xl border border-gray-200 dark:border-slate-700 hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-700 dark:text-slate-200 cursor-pointer transition-colors">
                     <Upload className="h-3.5 w-3.5" />
                     <span>{isUploadingResume ? 'Replacing...' : 'Replace'}</span>
@@ -862,6 +872,7 @@ export function ApplicantDetailModal({
                     <Trash2 className="h-3.5 w-3.5" />
                     <span>{isRemovingResume ? 'Removing...' : 'Clear'}</span>
                   </button>
+                  </>)}
                 </div>
               </div>
             )
@@ -869,12 +880,14 @@ export function ApplicantDetailModal({
             <div className="py-12 text-center border border-dashed border-gray-200 dark:border-slate-700 rounded-2xl bg-gray-50 dark:bg-slate-900/40">
               <FileText className="h-8 w-8 text-gray-400 dark:text-slate-500 mx-auto mb-2" />
               <p className="text-sm font-semibold text-gray-500 dark:text-slate-400">No resume attached to this application</p>
+              {!readOnly && (<>
               <label className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold bg-accent hover:bg-accent-hover text-white cursor-pointer transition-colors">
                 <FileText className="h-4 w-4" />
                 <span>{isUploadingResume ? 'Uploading...' : 'Upload Resume'}</span>
                 <input type="file" accept=".pdf,.doc,.docx" className="hidden" disabled={isUploadingResume} onChange={handleResumeUpload} />
               </label>
               <p className="text-xs text-gray-400 mt-2">PDF, DOC, DOCX up to 5MB</p>
+              </>)}
               {resumeError && <p className="mt-2 text-sm text-red-600 font-medium">{resumeError}</p>}
             </div>
           )}
@@ -884,6 +897,7 @@ export function ApplicantDetailModal({
         </div>
 
         {/* 1-Click Action Footer Bar */}
+        {!readOnly && (
         <div className="fixed bottom-0 left-0 right-0 z-10 bg-white dark:bg-slate-800/95 px-6 py-4 border-t border-gray-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3 shadow-[0_-4px_10px_rgba(0,0,0,0.03)]">
           {/* If Fresh Applied */}
           {applicant.stage === 'Open' && (
@@ -1033,6 +1047,7 @@ export function ApplicantDetailModal({
             </div>
           )}
         </div>
+        )}
       </div>
 
       {/* Decision Confirmation Modal */}
