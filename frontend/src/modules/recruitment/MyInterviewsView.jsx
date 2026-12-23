@@ -3,6 +3,7 @@ import { Calendar, Clock, FileText, CheckCircle2, Star, UserCheck, MessageSquare
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { formatDateTime } from '../../api/client';
+import { InterviewAgenda } from './FeedbackDetail';
 
 export function MyInterviewsView({ interviews: allInterviews = [], onOpenFeedback, onOpenCandidate, onScheduleAdHoc, isLoading }) {
   const [filter, setFilter] = useState('all');
@@ -76,6 +77,8 @@ export function MyInterviewsView({ interviews: allInterviews = [], onOpenFeedbac
                 <span className="font-semibold">{formatDateTime(item.scheduled_on)}</span>
               </div>
 
+              <InterviewAgenda text={item.agenda} />
+
               <div className="flex items-center justify-between pt-2 border-t border-gray-200 dark:border-slate-700">
                 {item.resume_attachment ? (
                   <a
@@ -103,7 +106,7 @@ export function MyInterviewsView({ interviews: allInterviews = [], onOpenFeedbac
                     </Button>
                   )}
                   {['Completed', 'Cleared', 'Rejected', 'Under Review'].includes(item.status) ? (
-                    <span className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">Feedback submitted</span>
+                    <Badge variant="success">Feedback submitted</Badge>
                   ) : (
                     <Button
                       size="sm"

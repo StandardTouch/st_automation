@@ -3,6 +3,7 @@ from frappe.utils import (
 	now_datetime, add_to_date, get_datetime, format_datetime,
 	get_url, getdate, nowdate, cint
 )
+import html
 import json
 from datetime import datetime, timedelta
 from frappe.rate_limiter import rate_limit
@@ -935,6 +936,10 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 		if get_datetime(scheduled_time) < add_to_date(now_datetime(), minutes=-5):
 			return error_response("Interview time cannot be in the past.")
 
+		agenda = frappe.utils.strip_html(custom_notes or "").strip()
+		if len(agenda) > _MAX_AGENDA:
+			return error_response(f"The agenda is too long (maximum {_MAX_AGENDA} characters).")
+
 		doc = frappe.get_doc("Job Applicant", applicant_id)
 
 		# Determine Round Label
@@ -985,6 +990,11 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 		interview_doc.flags.ignore_mandatory = True
 		interview_doc.insert(ignore_permissions=True)
 		
+		if agenda:
+			# The invite email carries the agenda, but the interviewer also needs it in the
+			# app (My Interviews, candidate profile, scorecard), so keep it on the Interview.
+			interview_doc.add_comment("Comment", _AGENDA_PREFIX + agenda)
+
 		# Log the round action
 		doc.add_comment("Comment", f"Scheduled {round_name} for {format_datetime(scheduled_time)} with {', '.join(interviewers)}")
 		doc.save(ignore_permissions=True)
@@ -1219,6 +1229,103 @@ def get_active_candidates(company=None):
 		return error_response("Error loading active candidates", e)
 
 
+_AGENDA_PREFIX = "Agenda: "
+_MAX_AGENDA = 2000
+
+
+def _interview_agendas(interview_names):
+	"""{interview name: agenda text} for the optional agenda/instructions HR entered when
+	scheduling. Stored as a Comment on the Interview (the Interview doctype has no field
+	for it); the newest one wins."""
+	if not interview_names:
+		return {}
+	rows = frappe.get_all(
+		"Comment",
+		filters={"reference_doctype": "Interview", "reference_name": ["in", list(interview_names)],
+			"comment_type": "Comment", "content": ["like", _AGENDA_PREFIX + "%"]},
+		fields=["reference_name", "content"], order_by="creation asc",
+	)
+	# Frappe stores comment text HTML-escaped ("&" -> "&amp;"); the UI renders plain text.
+	return {r.reference_name: html.unescape(r.content[len(_AGENDA_PREFIX):]).strip() for r in rows}
+
+
+def _fit_data_field(text, limit=140):
+	"""Shorten text for a 140-character Data field. Frappe measures the HTML-escaped value
+	("&" becomes "&amp;"), so shorten until the escaped text fits, not the raw text."""
+	if len(html.escape(text)) <= limit:
+		return text
+	cut = text
+	while cut and len(html.escape(cut)) > limit - 3:
+		cut = cut[:-1]
+	return cut.rstrip() + "..."
+
+
+def _clean_scorecard(scorecard):
+	"""Validate the optional technical / communication ratings. Returns {"tech_rating": n, ...}."""
+	if isinstance(scorecard, str):
+		try:
+			scorecard = json.loads(scorecard) if scorecard.strip() else {}
+		except ValueError:
+			raise ValueError("The scorecard could not be read.")
+	if not isinstance(scorecard, dict):
+		return {}
+	out = {}
+	for key in ("tech_rating", "comm_rating"):
+		raw = scorecard.get(key)
+		if raw in (None, "", 0, "0"):
+			continue
+		try:
+			val = int(raw)
+		except (TypeError, ValueError):
+			raise ValueError("Technical and communication ratings must be whole numbers from 1 to 5.")
+		if not 1 <= val <= 5:
+			raise ValueError("Technical and communication ratings must be whole numbers from 1 to 5.")
+		out[key] = val
+	return out
+
+
+def _parse_feedback_comment(content, creation=None):
+	"""Parse a feedback Comment into fields, or None if it is not one.
+
+	"Feedback from X: Rating 4/5 | Pass | [Tech 4/5 | Comm 3/5 |] notes [| Conflict explained: ...]"
+	Older comments have no Tech/Comm segments. Free-text notes come last, so a "|" inside
+	them is kept."""
+	import re
+	if not (content or "").startswith("Feedback from "):
+		return None
+	content = html.unescape(content)  # comments are stored HTML-escaped
+	head, sep, rest = content.partition(":")
+	if not sep:
+		return None
+	parts = [p.strip() for p in rest.split("|")]
+	if len(parts) < 3:
+		return None
+	m = re.search(r"([1-5])/5", parts[0])
+	scores, i = {}, 2
+	while i < len(parts):
+		sm = re.fullmatch(r"(Tech|Comm)\s+([1-5])/5", parts[i])
+		if not sm:
+			break
+		scores["tech_rating" if sm.group(1) == "Tech" else "comm_rating"] = int(sm.group(2))
+		i += 1
+	notes = " | ".join(parts[i:]).strip()
+	conflict = ""
+	if " | Conflict explained: " in notes:
+		notes, conflict = notes.split(" | Conflict explained: ", 1)
+	rating = f"{m.group(1)}/5" if m else parts[0]
+	return {
+		"interviewer": head.replace("Feedback from ", "").strip(),
+		"rating": rating,
+		"result": parts[1],
+		"tech_rating": scores.get("tech_rating"),
+		"comm_rating": scores.get("comm_rating"),
+		"notes": notes.strip(),
+		"conflict_explanation": conflict.strip(),
+		"feedback": f"{parts[0]} - {notes.strip()}",
+		"creation": creation,
+	}
+
+
 @frappe.whitelist()
 def get_applicant_interviews(applicant_id):
 	"""Fetches all scheduled interviews for a specific applicant."""
@@ -1231,9 +1338,12 @@ def get_applicant_interviews(applicant_id):
 
 		# RT3-06: feedback is staff-only; an assigned interviewer sees just their own interviews.
 		from st_automation.api.guard import MODULE_ROLES
-		if not set(frappe.get_roles()) & MODULE_ROLES["recruitment"]:
+		is_staff = bool(set(frappe.get_roles()) & MODULE_ROLES["recruitment"])
+		if not is_staff:
 			mine = set(frappe.get_all("Interview Detail", filters={"interviewer": frappe.session.user}, pluck="parent"))
 			interviews = [i for i in interviews if i.name in mine]
+		agendas = _interview_agendas([i.name for i in interviews])
+		my_employee = frappe.db.get_value("Employee", {"user_id": frappe.session.user}, "name")
 
 		# For each interview, we can find the assigned interviewers from Interview Detail
 		for iv in interviews:
@@ -1256,22 +1366,17 @@ def get_applicant_interviews(applicant_id):
 				fields=["content", "creation"]
 			)
 			for c in comments:
-				if c.content.startswith("Feedback from "):
-					# Parse "Feedback from EMP-1001: Rating 4/5 | Pass | good"
-					parts = c.content.split(":", 1)
-					if len(parts) == 2:
-						interviewer = parts[0].replace("Feedback from ", "").strip()
-						details = parts[1].split("|")
-						if len(details) >= 3:
-							rating = details[0].strip()
-							result = details[1].strip()
-							fb_text = "|".join(details[2:]).strip()
-							iv["feedbacks"].append({
-								"interviewer": interviewer,
-								"result": result,
-								"feedback": f"{rating} - {fb_text}",
-								"creation": c.creation
-							})
+				fb = _parse_feedback_comment(c.content, c.creation)
+				if fb:
+					iv["feedbacks"].append(fb)
+			if not is_staff:
+				# An interviewer sees only their own feedback, not other interviewers'. Feedback
+				# from the emailed link is stored under the Employee id, not the user id.
+				me = {frappe.session.user, my_employee}
+				iv["feedbacks"] = [f for f in iv["feedbacks"] if f["interviewer"] in me]
+			for fb in iv["feedbacks"]:
+				fb["interviewer_name"] = frappe.db.get_value("User", fb["interviewer"], "full_name") or frappe.db.get_value("Employee", fb["interviewer"], "employee_name") or fb["interviewer"]
+			iv["agenda"] = agendas.get(iv.name, "")
 
 
 		# Sort by scheduled_on descending (before combining it with from_time below)
@@ -1417,6 +1522,7 @@ def get_my_interviews():
 				limit=50
 			)
 
+		agendas = _interview_agendas([i.name for i in interviews])
 		results = []
 		for item in interviews:
 			app_name = ""
@@ -1445,7 +1551,8 @@ def get_my_interviews():
 				"status": item.status,
 				"resume_attachment": resume_url,
 				"email": email,
-				"phone": phone
+				"phone": phone,
+				"agenda": agendas.get(item.name, ""),
 			})
 
 		return success_response({"interviews": results})
@@ -1500,6 +1607,10 @@ def submit_interview_feedback(interview_id, rating, recommendation, comments, sc
 		rating = rating_val
 		if recommendation not in FEEDBACK_RECOMMENDATIONS:
 			return error_response("Please choose a valid hiring recommendation.")
+		try:
+			scores = _clean_scorecard(scorecard)
+		except ValueError as ve:
+			return error_response(str(ve))
 		comments = (comments or "").strip()
 		if not comments:
 			return error_response("Please add a short comment explaining your rating.")
@@ -1553,7 +1664,10 @@ def submit_interview_feedback(interview_id, rating, recommendation, comments, sc
 			if app_doc.status in ("Open", "Replied"):
 				app_doc.status = "Replied"
 			submitter = matched_employee if token else frappe.session.user
-			summary = f"[{submitter}] Rating: {rating}/5 | Rec: {recommendation} | Notes: {comments}"
+			score_text = "".join(
+				f" | {label}: {scores[k]}/5" for k, label in (("tech_rating", "Tech"), ("comm_rating", "Comm")) if k in scores
+			)
+			summary = f"[{submitter}] Rating: {rating}/5 | Rec: {recommendation}{score_text} | Notes: {comments}"
 			if has_conflict:
 				summary += f" | Conflict explained: {conflict_explanation}"
 			# `interview_rating_summary` is a Data field capped at 140 chars —
@@ -1562,17 +1676,22 @@ def submit_interview_feedback(interview_id, rating, recommendation, comments, sc
 			# submitter, confusingly, as "Invalid Link" by the public feedback
 			# page's generic error handler). The full, untruncated text still
 			# goes into the comment below, which has no such length limit.
-			app_doc.interview_rating_summary = summary[:137] + "..." if len(summary) > 140 else summary
+			app_doc.interview_rating_summary = _fit_data_field(summary)
 			app_doc.add_comment("Comment", f"Interview Feedback: {summary}")
 			app_doc.save(ignore_permissions=True)
 
 		# Add a comment directly to the Interview document so we can retrieve it
 		submitter_name = matched_employee if token else frappe.session.user
-		interview.add_comment("Comment", f"Feedback from {submitter_name}: Rating {rating}/5 | {recommendation} | {comments}" + (f" | Conflict explained: {conflict_explanation}" if has_conflict else ""))
+		score_segments = "".join(
+			f" | {label} {scores[k]}/5" for k, label in (("tech_rating", "Tech"), ("comm_rating", "Comm")) if k in scores
+		)
+		interview.add_comment("Comment", f"Feedback from {submitter_name}: Rating {rating}/5 | {recommendation}{score_segments} | {comments}" + (f" | Conflict explained: {conflict_explanation}" if has_conflict else ""))
 
 		frappe.db.commit()
 		return success_response(message="Feedback submitted successfully!")
 	except Exception as e:
+		# The interview was already marked Cleared above; do not keep that without the feedback.
+		frappe.db.rollback()
 		return error_response(f"Error submitting feedback: {str(e)}", e)
 
 

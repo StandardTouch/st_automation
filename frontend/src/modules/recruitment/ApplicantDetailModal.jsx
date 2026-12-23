@@ -10,6 +10,7 @@ import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { formatDate, formatDateTime, callApi, uploadFile } from '../../api/client';
 import { formatRatingSummary } from './KanbanBoard';
+import { FeedbackCard, InterviewAgenda } from './FeedbackDetail';
 import { recruitmentApi } from '../../api/recruitmentApi';
 import { useToast } from '../../components/common/Toast';
 import EmployeeSelect from '../../components/EmployeeSelect';
@@ -600,6 +601,7 @@ export function ApplicantDetailModal({
                       </Badge>
                     </div>
                   </div>
+                  <InterviewAgenda text={iv.agenda} className="mt-3" />
                   {/* Actions: only while interview is pending and has no feedback */}
                   {iv.status === 'Pending' && !(iv.feedbacks && iv.feedbacks.length) && (
                     editingInterview?.id === iv.name ? (
@@ -652,13 +654,7 @@ export function ApplicantDetailModal({
                     <div className="mt-3 pt-3 border-t border-gray-200 dark:border-slate-700 space-y-2">
                       <span className="text-caption font-bold text-gray-500 dark:text-slate-400 block mb-2">Submitted Feedbacks</span>
                       {iv.feedbacks.map((fb, fidx) => (
-                        <div key={fidx} className="bg-white dark:bg-slate-800 p-3 rounded-lg border border-gray-100 dark:border-slate-700">
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="text-label font-bold text-gray-900 dark:text-slate-50">{fb.interviewer}</span>
-                            <Badge variant={fb.result === 'Pass' ? 'success' : fb.result === 'Fail' ? 'danger' : 'warning'}>{fb.result}</Badge>
-                          </div>
-                          <p className="text-label text-gray-600 dark:text-slate-300 italic">"{fb.feedback}"</p>
-                        </div>
+                        <FeedbackCard key={fidx} fb={fb} />
                       ))}
                     </div>
                   )}

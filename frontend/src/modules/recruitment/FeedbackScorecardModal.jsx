@@ -3,6 +3,7 @@ import { Star, CheckCircle, ThumbsUp, ThumbsDown, Clock, ShieldCheck } from 'luc
 import { Modal } from '../../components/common/Modal';
 import { Button } from '../../components/common/Button';
 import { ratingConflict, conflictExplanationError } from '../../utils/feedbackRules';
+import { InterviewAgenda } from './FeedbackDetail';
 
 export function FeedbackScorecardModal({ isOpen, onClose, interview, onSubmitFeedback, isSubmitting }) {
   const [rating, setRating] = useState(0);
@@ -46,6 +47,7 @@ export function FeedbackScorecardModal({ isOpen, onClose, interview, onSubmitFee
       maxWidth="max-w-xl"
     >
       <form onSubmit={handleSubmit} className="space-y-5">
+        <InterviewAgenda text={interview.agenda} />
         {/* Overall Rating Stars */}
         <div>
           <label className="block text-sm font-bold text-brand-grey mb-2">
