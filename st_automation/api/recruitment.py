@@ -347,6 +347,60 @@ def _pipeline_facts(applicants):
 	return facts
 
 
+def _mime_to_preview(raw):
+	"""Turn a raw Email Queue message (MIME text) into (subject, html_body, attachment_names).
+
+	The queue stores the whole MIME message; showing it as HTML printed headers and
+	base64 parts. Use the HTML part, else the text part escaped, never the raw MIME."""
+	from email import message_from_string, policy
+	msg = message_from_string(raw or "", policy=policy.default)
+	subject = str(msg["Subject"] or "").strip()
+	body = msg.get_body(preferencelist=("html", "plain"))
+	content = ""
+	if body is not None:
+		text = body.get_content()
+		if body.get_content_subtype() == "html":
+			content = text
+		else:
+			content = frappe.utils.escape_html(text).replace("\n", "<br>")
+	names = [p.get_filename() for p in msg.iter_attachments() if p.get_filename()]
+	return subject, content, names
+
+
+def _queued_attachment_names(raw):
+	"""File names for the [{"fid": ...}] attachment list stored on an Email Queue row."""
+	try:
+		items = json.loads(raw) if raw else []
+	except (TypeError, ValueError):
+		return []
+	names = []
+	for it in items if isinstance(items, list) else []:
+		fid = it.get("fid") if isinstance(it, dict) else None
+		name = frappe.db.get_value("File", fid, "file_name") if fid else None
+		if name:
+			names.append(name)
+	return names
+
+
+def _dedupe_emails(rows, window_seconds=10):
+	"""One entry per email actually sent. The same send can be recorded as a Communication
+	on the applicant, one on the Job Offer and an Email Queue row; keep the first of rows
+	with the same subject created within `window_seconds` (callers pass preferred rows
+	first). Different subjects (e.g. interview round 1 vs round 2) are always kept."""
+	kept = []
+	for r in rows:
+		subj = (r.get("subject") or "").strip().lower()
+		ts = r["creation"]
+		dup = next((k for k in kept if (k.get("subject") or "").strip().lower() == subj and abs((k["creation"] - ts).total_seconds()) <= window_seconds), None)
+		if dup is not None:
+			# The Communication has no attachment list; keep the queue row's.
+			if not dup.get("attachments") and r.get("attachments"):
+				dup["attachments"] = r["attachments"]
+			continue
+		kept.append(r)
+	return kept
+
+
 def _recent_applicant_emails(applicant_id, within_seconds=None, limit=30):
 	"""Emails (Communication records) linked to a Job Applicant, Job Offer, Interview, or recipient."""
 	app_doc = frappe.get_doc("Job Applicant", applicant_id) if frappe.db.exists("Job Applicant", applicant_id) else None
@@ -402,7 +456,7 @@ def _recent_applicant_emails(applicant_id, within_seconds=None, limit=30):
 	eq_where = " OR ".join(eq_conds)
 	eq_rows = frappe.db.sql(
 		f"""
-		SELECT DISTINCT eq.name, eq.sender AS subject_fallback, eq.message AS content,
+		SELECT DISTINCT eq.name, eq.sender AS subject_fallback, eq.message AS content, eq.attachments AS queued_attachments,
 		       eq.creation, eq.status AS delivery_status,
 		       GROUP_CONCAT(DISTINCT eqr.recipient SEPARATOR ', ') AS recipients
 		FROM `tabEmail Queue` eq
@@ -416,32 +470,46 @@ def _recent_applicant_emails(applicant_id, within_seconds=None, limit=30):
 		params,
 		as_dict=True,
 	)
-	seen = {(r.get("recipients") or "", (r.get("content") or "")[:80]) for r in sent}
 	for eq in eq_rows:
-		msg = eq.get("content") or ""
-		# Extract Subject: header from raw MIME message if present
-		subj = "Notification Email"
 		try:
 			# policy.default decodes folded / RFC 2047 "=?utf-8?b?...?=" subjects (BUG-21)
-			from email import message_from_string, policy
-			subj = str(message_from_string(msg, policy=policy.default)["Subject"] or "").strip() or subj
+			subj, content, attachments = _mime_to_preview(eq.get("content"))
 		except Exception:
-			pass
-		key = (eq.get("recipients") or "", msg[:80])
-		if key not in seen:
-			seen.add(key)
-			sent.append({
-				"name": eq["name"],
-				"subject": subj,
-				"recipients": eq.get("recipients") or app_doc.email_id or "",
-				"content": msg,
-				"creation": eq["creation"],
-				"delivery_status": eq.get("delivery_status") or "Queued",
-				"sent_or_received": "Sent",
-			})
+			subj, content, attachments = "", "<p><em>Preview unavailable for this message.</em></p>", []
+		# Frappe adds the attachments to the MIME only when it actually sends, so a
+		# queued message lists them as file ids in `attachments`; show those names too.
+		for name in _queued_attachment_names(eq.get("queued_attachments")):
+			if name not in attachments:
+				attachments.append(name)
+		sent.append({
+			"name": eq["name"],
+			"subject": subj or "Notification Email",
+			"recipients": eq.get("recipients") or app_doc.email_id or "",
+			"content": content,
+			"attachments": attachments,
+			"creation": eq["creation"],
+			"delivery_status": eq.get("delivery_status") or "Queued",
+			"sent_or_received": "Sent",
+		})
 
+	# Communications first so a clean HTML record wins over the queue row of the same send.
+	sent = _dedupe_emails([r for r in sent if "attachments" not in r] + [r for r in sent if "attachments" in r])
 	sent.sort(key=lambda x: str(x.get("creation") or ""), reverse=True)
 	return sent[:limit]
+
+
+def _offer_letter_on_file(applicant_id):
+	"""Newest file attached to one of the candidate's Job Offers (the offer letter HR
+	created or sent before), or None. The candidate's resume is never an offer letter."""
+	offers = frappe.get_all("Job Offer", filters={"job_applicant": applicant_id}, pluck="name")
+	if not offers:
+		return None
+	files = frappe.get_all(
+		"File",
+		filters={"attached_to_doctype": "Job Offer", "attached_to_name": ["in", offers]},
+		fields=["file_url", "file_name"], order_by="creation desc", limit=1,
+	)
+	return files[0] if files else None
 
 
 @frappe.whitelist()
@@ -1092,6 +1160,8 @@ def get_applicant_details(applicant_id):
 			"interview_rating_summary": doc.interview_rating_summary,
 			"booked_slot_time": doc.booked_slot_time,
 		}
+		if is_staff:
+			applicant["offer_letter_file"] = _offer_letter_on_file(doc.name)
 		if doc.status == "Rejected":
 			for c in frappe.get_all(
 				"Comment",
@@ -1977,8 +2047,7 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 			offer_name_existing = frappe.db.get_value("Job Offer", {"job_applicant": applicant_id})
 			if offer_name_existing:
 				file_url = frappe.db.get_value("File", {"attached_to_doctype": "Job Offer", "attached_to_name": offer_name_existing}, "file_url")
-			if not file_url:
-				file_url = frappe.db.get_value("Job Applicant", applicant_id, "resume_attachment")
+			# Never fall back to the candidate's resume: it is not an offer letter.
 
 		if not file_url:
 			return error_response("Please upload or select an offer letter file before sending.")
@@ -2028,6 +2097,14 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 			"attached_to_name": offer.name,
 		})
 
+		# HRMS keeps a draft Job Offer at status "Draft" whatever is set on it, and the
+		# pipeline only counts an offer as sent once it is out of Draft. Submit it first,
+		# as HR would before sending, so "Offer Sent" is reached after the email goes.
+		if offer.docstatus == 0:
+			offer.flags.ignore_permissions = True
+			offer.flags.ignore_mandatory = True
+			offer.submit()
+
 		role_label = offer.designation or app_doc.job_title or "this role"
 		email_subject = subject.strip() if (subject and subject.strip()) else f"Offer of Employment — {role_label} at Standard Touch"
 		
@@ -2068,9 +2145,10 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 		offer.flags.ignore_permissions = True
 		offer.save(ignore_permissions=True)
 
-		# Log Communication record on both Job Applicant and Job Offer so it appears
-		# in Sent Emails history and updates Job Offer comm_state to "sent".
-		for ref_dt, ref_dn in [("Job Applicant", app_doc.name), ("Job Offer", offer.name)]:
+		# One Communication on the Job Applicant keeps the sent email in the history
+		# after Frappe purges the Email Queue. (It used to log a second one on the Job
+		# Offer too, which showed the same offer three times with the queue row.)
+		for ref_dt, ref_dn in [("Job Applicant", app_doc.name)]:
 			try:
 				frappe.get_doc({
 					"doctype": "Communication",

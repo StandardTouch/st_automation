@@ -226,10 +226,26 @@ export function ApplicantDetailModal({
   const offerFileInputRef = useRef(null);
   const [offerEmail, setOfferEmail] = useState({ subject: '', body: '' });
   const [useExistingAttachment, setUseExistingAttachment] = useState(false);
+  // The offer letter already attached to this candidate's Job Offer (never the resume).
+  const [offerFileOnRecord, setOfferFileOnRecord] = useState(null);
+
+  useEffect(() => {
+    if (!isOfferLetterOpen || !applicant) return undefined;
+    let cancelled = false;
+    setOfferFileOnRecord(null);
+    callApi('st_automation.api.recruitment.get_applicant_details', { applicant_id: applicant.name }, 'GET')
+      .then((res) => {
+        if (cancelled) return;
+        const file = res.data?.offer_letter_file || null;
+        setOfferFileOnRecord(file);
+        setUseExistingAttachment(Boolean(file));
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isOfferLetterOpen, applicant?.name]);
 
   useEffect(() => {
     if (isOfferLetterOpen && applicant) {
-      setUseExistingAttachment(Boolean(applicant.resume_attachment));
       const role = applicant.job_opening_title || applicant.job_title || 'this role';
       setOfferEmail({
         subject: `Offer of Employment — ${role} at Standard Touch`,
@@ -277,8 +293,8 @@ export function ApplicantDetailModal({
     setIsSendingOffer(true);
     try {
       let fileUrlToSend = null;
-      if (useExistingAttachment && applicant.resume_attachment) {
-        fileUrlToSend = applicant.resume_attachment;
+      if (useExistingAttachment && offerFileOnRecord) {
+        fileUrlToSend = offerFileOnRecord.file_url;
       } else if (offerLetterFile) {
         // Upload file privately without linking to Job Applicant doctype,
         // so it never overwrites Job Applicant.resume_attachment!
@@ -514,10 +530,18 @@ export function ApplicantDetailModal({
                   {expandedEmail === em.name && (
                     <div className="mt-2.5 pt-3 border-t border-gray-200 dark:border-slate-700">
                       <div className="text-xs text-gray-500 dark:text-slate-400 mb-1.5 font-semibold">Email Content Preview:</div>
-                      <div
-                        className="text-sm text-gray-800 dark:text-slate-100 bg-white dark:bg-slate-800 rounded-xl p-3.5 border border-gray-200 dark:border-slate-700 overflow-x-auto shadow-inner"
-                        dangerouslySetInnerHTML={{ __html: em.content }}
+                      {/* Sandboxed (no scripts): the body is HTML written by HR or a template. */}
+                      <iframe
+                        title={`Email: ${em.subject}`}
+                        sandbox=""
+                        srcDoc={em.content}
+                        className="w-full h-72 bg-white rounded-xl border border-gray-200 dark:border-slate-700"
                       />
+                      {em.attachments?.length > 0 && (
+                        <div className="mt-2 text-xs text-gray-600 dark:text-slate-300">
+                          Attachments: {em.attachments.join(', ')}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1161,7 +1185,7 @@ export function ApplicantDetailModal({
                 Offer Letter Attachment *
               </label>
 
-              {applicant.resume_attachment && useExistingAttachment ? (
+              {offerFileOnRecord && useExistingAttachment ? (
                 <div className="p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-800/40 bg-emerald-50/70 dark:bg-emerald-950/20 space-y-2.5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -1170,10 +1194,10 @@ export function ApplicantDetailModal({
                       </div>
                       <div className="min-w-0">
                         <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 block">
-                          Using Attached Document
+                          Offer Letter on File
                         </span>
                         <span className="text-sm font-semibold text-gray-900 dark:text-slate-100 truncate block">
-                          {applicant.resume_attachment.split('/').pop()}
+                          {offerFileOnRecord.file_name}
                         </span>
                       </div>
                     </div>
@@ -1186,7 +1210,7 @@ export function ApplicantDetailModal({
                     </button>
                   </div>
                   <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-                    ✓ This attached file will be emailed to {applicant.applicant_name} as the offer letter.
+                    ✓ This offer letter will be emailed to {applicant.applicant_name}. Upload a different file to replace it.
                   </p>
                 </div>
               ) : (
@@ -1236,7 +1260,10 @@ export function ApplicantDetailModal({
                       </button>
                     </div>
                   )}
-                  {applicant.resume_attachment && (
+                  {!offerFileOnRecord && (
+                    <p className="text-xs text-gray-500 dark:text-slate-400">No offer letter on file yet. Upload the offer letter (PDF or Word) to send.</p>
+                  )}
+                  {offerFileOnRecord && (
                     <div className="pt-1">
                       <button
                         type="button"
@@ -1247,7 +1274,7 @@ export function ApplicantDetailModal({
                         }}
                         className="text-xs font-semibold text-accent hover:underline flex items-center gap-1 cursor-pointer"
                       >
-                        ← Use candidate's attached document ({applicant.resume_attachment.split('/').pop()})
+                        ← Use the offer letter on file ({offerFileOnRecord.file_name})
                       </button>
                     </div>
                   )}
@@ -1304,7 +1331,7 @@ export function ApplicantDetailModal({
                 variant="primary"
                 icon={Send}
                 isLoading={isSendingOffer}
-                disabled={(!offerLetterFile && !(useExistingAttachment && applicant.resume_attachment)) || !offerEmail.subject.trim() || !offerEmail.body.trim()}
+                disabled={(!offerLetterFile && !(useExistingAttachment && offerFileOnRecord)) || !offerEmail.subject.trim() || !offerEmail.body.trim()}
                 onClick={handleSendOfferLetter}
               >
                 Send Offer Letter
