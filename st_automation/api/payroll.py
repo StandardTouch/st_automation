@@ -948,6 +948,31 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 					})
 				)
 
+				# Employees who got a structure after the first draft run have no slip yet:
+				# draft them now so a partial run can be completed, not silently skipped.
+				have_slip = {s.employee for s in existing_slips}
+				pe_doc = frappe.get_doc("Payroll Entry", payroll_entry_name) if payroll_entry_name else None
+				if pe_doc and pe_doc.docstatus == 0:
+					for emp in _elig["eligible"]:
+						if emp["name"] in have_slip:
+							continue
+						try:
+							slip = frappe.new_doc("Salary Slip")
+							slip.employee = emp["name"]
+							slip.employee_name = emp.get("employee_name")
+							slip.start_date = pe_doc.start_date
+							slip.end_date = pe_doc.end_date
+							slip.payroll_entry = pe_doc.name
+							slip.company = pe_doc.company
+							slip.posting_date = pe_doc.posting_date
+							slip.insert(ignore_permissions=True)
+						except Exception as e:
+							frappe.log_error(message=f"Failed to create slip for {emp['name']}: {e}", title="st_automation Payroll")
+					frappe.db.commit()
+					existing_slips = frappe.get_all("Salary Slip",
+						filters={"start_date": [">=", start_date], "end_date": ["<=", end_date], "company": company, "docstatus": ["!=", 2]},
+						fields=["name", "gross_pay", "total_deduction", "net_pay", "employee", "employee_name", "payroll_entry"])
+
 				success_slips = [{"salary_slip": s.name, "employee": s.employee,
 					"employee_name": s.employee_name, "gross_pay": safe_float(s.gross_pay),
 					"total_deduction": safe_float(s.total_deduction), "net_pay": safe_float(s.net_pay)}
