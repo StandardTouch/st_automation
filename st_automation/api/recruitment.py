@@ -1094,6 +1094,10 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 		if emails_sent:
 			plural = "interviewer" if emails_sent == 1 else "interviewers"
 			return success_response(message=f"{round_name} scheduled. Calendar invite sent to {emails_sent} {plural}.")
+		if interviewer_emails:
+			return success_response(
+				message=f"{round_name} scheduled, but the invite email could not be sent. Check the outgoing email settings and tell the interviewers yourself."
+			)
 		return success_response(
 			message=f"{round_name} scheduled. No calendar invite was sent: the selected interviewers have no email address on file."
 		)
@@ -2092,10 +2096,17 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 		attachments = [{"fid": file_name}]
 		# Also link the file to this Job Offer so it shows up on the
 		# document itself, not just buried in the sent email.
-		frappe.db.set_value("File", file_name, {
-			"attached_to_doctype": "Job Offer",
-			"attached_to_name": offer.name,
-		})
+		# Identical file content is stored once, so this File row may already belong to
+		# another record (e.g. a candidate's resume). Never move it: deleting the offer
+		# later would take that record's file with it. Give the offer its own row instead.
+		fdoc = frappe.db.get_value("File", file_name, ["attached_to_doctype", "attached_to_name", "file_url", "file_name", "is_private"], as_dict=True)
+		if not fdoc.attached_to_name:
+			frappe.db.set_value("File", file_name, {"attached_to_doctype": "Job Offer", "attached_to_name": offer.name})
+		elif (fdoc.attached_to_doctype, fdoc.attached_to_name) != ("Job Offer", offer.name):
+			frappe.get_doc({
+				"doctype": "File", "file_url": fdoc.file_url, "file_name": fdoc.file_name, "is_private": fdoc.is_private,
+				"attached_to_doctype": "Job Offer", "attached_to_name": offer.name,
+			}).insert(ignore_permissions=True)
 
 		# HRMS keeps a draft Job Offer at status "Draft" whatever is set on it, and the
 		# pipeline only counts an offer as sent once it is out of Draft. Submit it first,
@@ -2130,6 +2141,13 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 			</div>
 			"""
 
+		# A double click (or a second tab) must not email the candidate twice.
+		if frappe.db.exists("Email Queue", {
+			"reference_doctype": "Job Offer", "reference_name": offer.name,
+			"creation": [">", add_to_date(now_datetime(), seconds=-15)],
+		}):
+			return error_response("An offer email for this candidate was sent a few seconds ago. Check the Emails Sent list before sending again.")
+
 		frappe.sendmail(
 			recipients=[app_doc.email_id],
 			cc=get_hr_manager_emails(),
@@ -2141,9 +2159,9 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 			now=True,
 		)
 
-		offer.status = "Awaiting Response"
-		offer.flags.ignore_permissions = True
-		offer.save(ignore_permissions=True)
+		# db_set skips validation: the email is already queued, so a missing field on the
+		# offer (e.g. an empty designation) must not turn a sent email into an error.
+		offer.db_set("status", "Awaiting Response")
 
 		# One Communication on the Job Applicant keeps the sent email in the history
 		# after Frappe purges the Email Queue. (It used to log a second one on the Job
@@ -2325,6 +2343,8 @@ def submit_job_application(job_title, applicant_name, email_id, phone_number=Non
 				return error_response("The resume file could not be read. Please upload it again.")
 			if len(file_content) > MAX_RESUME_BYTES:
 				return error_response("Resume must be 5MB or smaller.")
+			if not file_content:
+				return error_response("The resume file is empty. Please upload a valid PDF, DOC or DOCX file.")
 
 		app = frappe.new_doc("Job Applicant")
 		app.job_title = job.name

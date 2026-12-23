@@ -224,6 +224,7 @@ export function ApplicantDetailModal({
 
   const [isOfferLetterOpen, setIsOfferLetterOpen] = useState(false);
   const offerFileInputRef = useRef(null);
+  const sendingOfferRef = useRef(false); // blocks a double click from sending the offer twice
   const [offerEmail, setOfferEmail] = useState({ subject: '', body: '' });
   const [useExistingAttachment, setUseExistingAttachment] = useState(false);
   // The offer letter already attached to this candidate's Job Offer (never the resume).
@@ -290,6 +291,9 @@ export function ApplicantDetailModal({
   };
 
   const handleSendOfferLetter = async () => {
+    // State updates are async: a fast double click would otherwise send the offer twice.
+    if (sendingOfferRef.current) return;
+    sendingOfferRef.current = true;
     setIsSendingOffer(true);
     try {
       let fileUrlToSend = null;
@@ -304,6 +308,7 @@ export function ApplicantDetailModal({
         fileUrlToSend = uploaded.file_url;
       } else {
         addToast('Please select or upload an offer letter file.', 'error');
+        sendingOfferRef.current = false;
         setIsSendingOffer(false);
         return;
       }
@@ -323,6 +328,7 @@ export function ApplicantDetailModal({
     } catch (err) {
       addToast(err.message || 'Failed to send offer letter', 'error');
     } finally {
+      sendingOfferRef.current = false;
       setIsSendingOffer(false);
     }
   };
