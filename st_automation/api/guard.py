@@ -31,7 +31,7 @@ OPEN_TO_LOGGED_IN = {
 	"payroll.get_salary_slips_summary", "payroll.get_salary_slip_print_html",
 	# recruitment: interviewers and guests
 	"recruitment.get_my_interviews", "recruitment.submit_interview_feedback",
-	"recruitment.get_applicant_interviews",
+	"recruitment.get_applicant_interviews", "recruitment.get_applicant_details",
 	"recruitment.get_available_slots", "recruitment.book_slot", "recruitment.submit_guest_feedback",
 	"recruitment.get_active_jobs", "recruitment.submit_job_application",
 	# offer letters: employee reads own contract (function scopes by role itself)

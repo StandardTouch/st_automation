@@ -29,6 +29,7 @@ export function RunPayrollWizard({
   const [eligibility, setEligibility] = useState({ loading: true, error: '', eligible: [], excluded: [], notApplicable: [], snapshot: '' });
   const [changedNotice, setChangedNotice] = useState('');
   const [ackPartial, setAckPartial] = useState(false);
+  const [heldNames, setHeldNames] = useState([]); // slips kept in Draft after a partial submit
   const [periodConfirmed, setPeriodConfirmed] = useState(false);
   const [showIncluded, setShowIncluded] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
@@ -98,6 +99,7 @@ export function RunPayrollWizard({
       setResult(response);
       setStep(3);
       setIsSubmitted(false);
+      setHeldNames([]);
     } catch (err) {
       setStep(1);
     } finally {
@@ -112,7 +114,9 @@ export function RunPayrollWizard({
       const res = await callApi('st_automation.api.payroll.submit_payroll', {
         payroll_entry_id: result.payroll_entry
       });
-      addToast(res.message || 'Payroll submitted officially!', 'success');
+      const held = res.data?.held || [];
+      addToast(res.message || 'Payroll submitted officially!', held.length ? 'warning' : 'success');
+      setHeldNames(held.map((h) => h.salary_slip));
       setIsSubmitted(true);
     } catch (err) {
       addToast(err.message || 'Failed to submit payroll', 'error');
@@ -308,7 +312,7 @@ export function RunPayrollWizard({
                   View Drafts
                 </Button>
                 {!isSubmitted ? (
-                  result.total_net_payout > 0 ? (
+                  result.successful?.some((r) => !r.issue && r.net_pay > 0) ? (
                     <Button
                       variant="primary"
                       icon={CheckCircle2}
@@ -322,7 +326,7 @@ export function RunPayrollWizard({
                       <button
                         disabled
                         className="flex items-center gap-2 px-4 py-2 rounded-xl bg-gray-200 text-gray-400 dark:text-slate-500 text-sm font-bold cursor-not-allowed"
-                        title="Cannot submit — all salary slips are ₹0.00. Assign salary structures first."
+                        title="Nothing to submit — no salary slip has a positive net pay. Assign salary structures or fix the held slips first."
                       >
                         <CheckCircle2 className="h-4 w-4" />
                         Submit Official Payroll
@@ -333,7 +337,7 @@ export function RunPayrollWizard({
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-700 text-sm font-bold whitespace-nowrap">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      Submitted Officially
+                      {heldNames.length ? `Submitted — ${heldNames.length} held` : 'Submitted Officially'}
                     </span>
                     <Button
                       variant="secondary"
@@ -364,7 +368,7 @@ export function RunPayrollWizard({
               </div>
 
               <div className="p-4 rounded-2xl bg-gray-50 dark:bg-slate-900/70 border border-gray-200 dark:border-slate-700">
-                <span className="text-sm font-bold text-brand-grey block ">Net Payout Amount</span>
+                <span className="text-sm font-bold text-brand-grey block ">Net Payout Amount{result.held_count > 0 ? ` (excl. ${result.held_count} held)` : ''}</span>
                 <span className="text-xl font-heading font-bold text-emerald-600 mt-1 block">
                   {formatCurrency(result.total_net_payout)}
                 </span>
@@ -427,14 +431,21 @@ export function RunPayrollWizard({
                   {activeReportTab === 'success' ? (
                     result.successful?.map((row) => (
                       <tr key={row.salary_slip} className="hover:bg-gray-50 dark:hover:bg-slate-700/50 dark:bg-slate-900">
-                        <td className="py-3 text-brand-black dark:text-slate-50 font-bold">{row.employee_name} ({row.employee})</td>
+                        <td className="py-3 text-brand-black dark:text-slate-50 font-bold">
+                          {row.employee_name} ({row.employee})
+                          {row.issue && <span className="block text-xs font-medium text-rose-600">{row.issue}. Stays in Draft until fixed.</span>}
+                        </td>
                         <td className="py-3 text-gray-700 dark:text-slate-200">{formatCurrency(row.gross_pay)}</td>
                         <td className="py-3 text-rose-600">{formatCurrency(row.total_deduction)}</td>
                         <td className="py-3 text-emerald-600 font-bold">{formatCurrency(row.net_pay)}</td>
                         <td className="py-3 text-right">
-                          <Badge variant={isSubmitted ? "success" : "warning"}>
-                            {isSubmitted ? "Submitted" : "Draft"}
-                          </Badge>
+                          {row.issue ? (
+                            <Badge variant="danger">Held</Badge>
+                          ) : (
+                            <Badge variant={isSubmitted ? "success" : "warning"}>
+                              {isSubmitted ? "Submitted" : "Draft"}
+                            </Badge>
+                          )}
                         </td>
                       </tr>
                     ))
