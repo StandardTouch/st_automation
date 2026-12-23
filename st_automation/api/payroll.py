@@ -775,6 +775,40 @@ def disburse_loan(loan_name, disbursement_date=None):
 		return error_response(f"Error disbursing loan: {str(e)}", e)
 
 
+def _report_rows(slips):
+	"""Report rows for draft slips. `total_deduction` includes loan repayments, which
+	HRMS keeps in a separate field. A negative net pay (e.g. a loan repayment larger
+	than earnings) cannot be submitted by HRMS: flag it as held with the reason."""
+	rows = []
+	for s in slips:
+		loan = safe_float(s.get("total_loan_repayment"))
+		net = safe_float(s.get("net_pay"))
+		issue = None
+		if net < 0:
+			issue = "Net pay is negative"
+			if loan:
+				issue += f": loan repayment of {loan:,.2f} exceeds earnings"
+		rows.append({
+			"salary_slip": s.name, "employee": s.employee, "employee_name": s.employee_name,
+			"gross_pay": safe_float(s.get("gross_pay")),
+			"total_deduction": safe_float(s.get("total_deduction")) + loan,
+			"net_pay": net, "issue": issue,
+		})
+	return rows
+
+
+def _report_totals(rows):
+	"""Totals over payable slips only; held slips are listed but never summed."""
+	ok = [r for r in rows if not r["issue"]]
+	return {
+		"total_processed": len(rows),
+		"total_gross": sum(r["gross_pay"] for r in ok),
+		"total_deductions": sum(r["total_deduction"] for r in ok),
+		"total_net_payout": sum(r["net_pay"] for r in ok),
+		"held_count": len(rows) - len(ok),
+	}
+
+
 @frappe.whitelist()
 def run_payroll_and_report(company, start_date, end_date, cost_center=None, eligibility_snapshot=None, acknowledged_excluded=None):
 	"""
@@ -937,7 +971,7 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 					"company": company,
 					"docstatus": ["!=", 2],
 				},
-				fields=["name", "gross_pay", "total_deduction", "net_pay", "employee", "employee_name", "payroll_entry"]
+				fields=["name", "gross_pay", "total_deduction", "total_loan_repayment", "net_pay", "employee", "employee_name", "payroll_entry"]
 			)
 			if existing_slips:
 				linked_entries = [s.payroll_entry for s in existing_slips if s.payroll_entry]
@@ -971,19 +1005,13 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 					frappe.db.commit()
 					existing_slips = frappe.get_all("Salary Slip",
 						filters={"start_date": [">=", start_date], "end_date": ["<=", end_date], "company": company, "docstatus": ["!=", 2]},
-						fields=["name", "gross_pay", "total_deduction", "net_pay", "employee", "employee_name", "payroll_entry"])
+						fields=["name", "gross_pay", "total_deduction", "total_loan_repayment", "net_pay", "employee", "employee_name", "payroll_entry"])
 
-				success_slips = [{"salary_slip": s.name, "employee": s.employee,
-					"employee_name": s.employee_name, "gross_pay": safe_float(s.gross_pay),
-					"total_deduction": safe_float(s.total_deduction), "net_pay": safe_float(s.net_pay)}
-					for s in existing_slips]
+				success_slips = _report_rows(existing_slips)
 
 				return success_response({
 					"payroll_entry": payroll_entry_name,
-					"total_processed": len(success_slips),
-					"total_gross": sum(safe_float(s["gross_pay"]) for s in success_slips),
-					"total_deductions": sum(safe_float(s["total_deduction"]) for s in success_slips),
-					"total_net_payout": sum(safe_float(s["net_pay"]) for s in success_slips),
+					**_report_totals(success_slips),
 					"successful": success_slips,
 					"failed": []
 				}, message=f"Resumed existing Draft Payroll — {len(success_slips)} salary slips ready.")
@@ -1077,29 +1105,13 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 		# Fetch all generated salary slips for this period
 		generated_slips = frappe.get_all(
 			"Salary Slip",
-			fields=["name", "employee", "employee_name", "gross_pay", "total_deduction", "net_pay", "docstatus"],
+			fields=["name", "employee", "employee_name", "gross_pay", "total_deduction", "total_loan_repayment", "net_pay", "docstatus"],
 			filters={"payroll_entry": payroll_entry.name}
 		)
 
 		# DO NOT SUBMIT Salary Slips or Payroll Entry yet (Draft mode)
-		success_slips = []
 		failed_slips = creation_failures  # was always [] so failures were reported as success
-		total_payout = 0.0
-		total_gross = 0.0
-		total_deductions = 0.0
-
-		for slip in generated_slips:
-			success_slips.append({
-				"salary_slip": slip.name,
-				"employee": slip.employee,
-				"employee_name": slip.employee_name,
-				"gross_pay": safe_float(slip.gross_pay),
-				"total_deduction": safe_float(slip.total_deduction),
-				"net_pay": safe_float(slip.net_pay)
-			})
-			total_gross += safe_float(slip.gross_pay)
-			total_deductions += safe_float(slip.total_deduction)
-			total_payout += safe_float(slip.net_pay)
+		success_slips = _report_rows(generated_slips)
 
 		frappe.db.commit()
 
@@ -1119,10 +1131,7 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 
 		return success_response({
 			"payroll_entry": payroll_entry.name,
-			"total_processed": len(success_slips),
-			"total_gross": total_gross,
-			"total_deductions": total_deductions,
-			"total_net_payout": total_payout,
+			**_report_totals(success_slips),
 			"successful": success_slips,
 			"failed": failed_slips,
 			"is_supplementary": bool(is_supp),
@@ -1182,10 +1191,16 @@ def submit_payroll(payroll_entry_id):
 		submitted = 0
 		skipped = 0
 		failed = []
+		held = []
 		frappe.flags.mute_emails = True
 		for slip_name in all_slip_names:
 			try:
 				slip_doc = frappe.get_doc("Salary Slip", slip_name)
+				if slip_doc.docstatus == 0 and flt(slip_doc.net_pay) < 0:
+					# HRMS refuses negative net pay; hold this slip so the rest can go out.
+					held.append({"salary_slip": slip_name, "employee": slip_doc.employee, "employee_name": slip_doc.employee_name,
+						"issue": _report_rows([slip_doc])[0]["issue"]})
+					continue
 				if slip_doc.docstatus == 0:
 					# Link to payroll entry if orphaned
 					if not slip_doc.payroll_entry:
@@ -1329,6 +1344,15 @@ def submit_payroll(payroll_entry_id):
 			return error_response(
 				f"Payroll not submitted: {len(failed)} of {len(all_slip_names)} salary slips failed. First error: {failed[0]}"
 			)
+
+		# Held slips stay Draft: submit the others, keep the entry open until the held
+		# slips are fixed and submitted (re-running submit picks them up again).
+		if held:
+			frappe.db.commit()
+			if not submitted:
+				return error_response(f"Nothing submitted: {len(held)} salary slip(s) have a negative net pay. First: {held[0]['employee_name']} - {held[0]['issue']}.")
+			return success_response({"held": held, "submitted": submitted},
+				message=f"{submitted} slip(s) submitted. {len(held)} held in Draft (negative net pay): " + ", ".join(h["employee_name"] or h["employee"] for h in held) + ". Fix them, then submit again.")
 
 		# 4. Mark the Payroll Entry itself as submitted.
 		#
