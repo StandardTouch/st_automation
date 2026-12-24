@@ -30,7 +30,7 @@ export function SlideOver({ isOpen, onClose, title, subtitle, children, width = 
 
       <div className="fixed inset-y-0 right-0 flex max-w-full pl-10">
         <div 
-          className={`w-screen ${width} transform bg-white dark:bg-slate-800 border-l border-gray-200 dark:border-slate-700 shadow-xl flex flex-col transition-transform duration-300 ease-in-out animate-fade-in`}
+          className={`w-[calc(100vw-2.5rem)] ${width} transform bg-white dark:bg-slate-800 border-l border-gray-200 dark:border-slate-700 shadow-xl flex flex-col transition-transform duration-300 ease-in-out animate-fade-in`}
         >
           {/* Header */}
           <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 ">
