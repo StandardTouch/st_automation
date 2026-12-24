@@ -35,13 +35,13 @@ export function FeedbackCard({ fb }) {
       {fb.notes && (
         <div>
           <div className="text-caption font-semibold text-gray-500 dark:text-slate-400 mb-0.5">Feedback</div>
-          <p className="text-label text-gray-700 dark:text-slate-200 whitespace-pre-line">{fb.notes}</p>
+          <p className="text-label text-gray-700 dark:text-slate-200 whitespace-pre-line break-words">{fb.notes}</p>
         </div>
       )}
       {fb.conflict_explanation && (
         <div>
           <div className="text-caption font-semibold text-gray-500 dark:text-slate-400 mb-0.5">Why rating and recommendation differ</div>
-          <p className="text-label text-gray-700 dark:text-slate-200 whitespace-pre-line">{fb.conflict_explanation}</p>
+          <p className="text-label text-gray-700 dark:text-slate-200 whitespace-pre-line break-words">{fb.conflict_explanation}</p>
         </div>
       )}
     </div>
@@ -54,7 +54,7 @@ export function InterviewAgenda({ text, className = '' }) {
   return (
     <div className={`rounded-xl border border-amber-200 bg-amber-50 dark:bg-amber-950/20 dark:border-amber-800/40 p-3 ${className}`}>
       <div className="text-caption font-bold text-amber-800 dark:text-amber-300 mb-1">Agenda / instructions</div>
-      <p className="text-label text-amber-900 dark:text-amber-100 whitespace-pre-line">{text}</p>
+      <p className="text-label text-amber-900 dark:text-amber-100 whitespace-pre-line break-words">{text}</p>
     </div>
   );
 }
