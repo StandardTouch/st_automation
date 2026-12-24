@@ -403,7 +403,11 @@ def _dedupe_emails(rows, window_seconds=10):
 
 
 def _recent_applicant_emails(applicant_id, within_seconds=None, limit=30):
-	"""Emails (Communication records) linked to a Job Applicant, Job Offer, Interview, or recipient."""
+	"""Emails (Communication records) linked to a Job Applicant, Job Offer, Interview, or recipient.
+
+	Automated Messages are included: a Notification (for example "when status changes to
+	Replied") records its mail as one, and the Email Queue row that also shows it is purged
+	by Frappe after a while, which made shortlist mails disappear from the profile."""
 	app_doc = frappe.get_doc("Job Applicant", applicant_id) if frappe.db.exists("Job Applicant", applicant_id) else None
 	if not app_doc:
 		return []
@@ -436,7 +440,7 @@ def _recent_applicant_emails(applicant_id, within_seconds=None, limit=30):
 		f"""
 		SELECT name, subject, recipients, content, creation, delivery_status, sent_or_received
 		FROM `tabCommunication`
-		WHERE communication_type = 'Communication'
+		WHERE communication_type IN ('Communication', 'Automated Message')
 		  AND communication_medium = 'Email'
 		  AND ({where_clause})
 		  {time_cond}

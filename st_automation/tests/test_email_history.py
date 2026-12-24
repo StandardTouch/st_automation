@@ -93,6 +93,30 @@ class TestDedupe(unittest.TestCase):
 		self.assertEqual(r._dedupe_emails([]), [])
 
 
+class TestAutomatedMessages(unittest.TestCase):
+	"""A Notification (e.g. on shortlist) records its mail as an Automated Message; it must stay listed
+	after Frappe purges the queue row."""
+
+	def test_query_includes_automated_messages_and_queue_rows_still_collapse(self):
+		queries = []
+		comm = {"name": "c1", "subject": "Shortlisted", "recipients": "a@x.com", "content": "<p>hi</p>",
+			"creation": T0, "delivery_status": "Sent", "sent_or_received": "Sent"}
+
+		def fake_sql(query, params=None, as_dict=False):
+			queries.append(query)
+			return [comm] if "tabCommunication" in query else []
+
+		fake = mock.MagicMock()
+		fake.db.exists.return_value = True
+		fake.db.sql.side_effect = fake_sql
+		fake.get_all.return_value = []
+		fake.get_doc.return_value = mock.MagicMock(email_id="a@x.com")
+		with mock.patch.object(r, "frappe", fake):
+			out = r._recent_applicant_emails("A1")
+		self.assertIn("'Automated Message'", queries[0])
+		self.assertEqual([e["subject"] for e in out], ["Shortlisted"])
+
+
 class TestQueuedAttachmentNames(unittest.TestCase):
 	def _names(self, raw, files):
 		fake = mock.MagicMock()
