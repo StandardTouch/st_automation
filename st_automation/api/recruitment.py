@@ -854,8 +854,8 @@ def book_slot(token, slot_datetime, interviewer=None):
 		# Send Confirmation Email
 		if doc.email_id:
 			try:
-				subject = f"Confirmed: Interview for {doc.job_title or 'Position'} — Standard Touch"
-				role = frappe.db.get_value("Job Opening", doc.job_title, "job_title") or doc.job_title or "open"
+				role = frappe.db.get_value("Job Opening", doc.job_title, "job_title") or doc.job_title or "Position"
+				subject = f"Confirmed: Interview for {role} — Standard Touch"
 				message = _interview_confirmed_email_html(doc.applicant_name, role, slot_datetime)
 				frappe.sendmail(
 					recipients=[doc.email_id],
