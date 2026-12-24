@@ -11,6 +11,7 @@ import { Button } from '../../components/common/Button';
 import { formatDate, formatDateTime, callApi, uploadFile } from '../../api/client';
 import { formatRatingSummary } from './KanbanBoard';
 import { FeedbackCard, InterviewAgenda } from './FeedbackDetail';
+import { NotesTimeline } from './NotesTimeline';
 import { recruitmentApi } from '../../api/recruitmentApi';
 import { useToast } from '../../components/common/Toast';
 import EmployeeSelect from '../../components/EmployeeSelect';
@@ -170,6 +171,18 @@ export function ApplicantDetailModal({
       setExpandedEmail(null);
       loadEmails();
     }
+  }, [isOpen, applicant?.name, applicant?.stage]);
+
+  // Notes and decisions HR typed in the shortlist / select / bench / reject dialogs, by stage.
+  const [stageNotes, setStageNotes] = useState([]);
+  useEffect(() => {
+    setStageNotes([]);
+    if (!isOpen || !applicant?.name || applicant.read_only) return undefined;
+    let cancelled = false;
+    recruitmentApi.getApplicantNotes(applicant.name)
+      .then((res) => { if (!cancelled) setStageNotes(res.data || []); })
+      .catch((err) => console.error('Failed to load notes', err));
+    return () => { cancelled = true; };
   }, [isOpen, applicant?.name, applicant?.stage]);
 
   // Editable rejection email (subject + body), loaded when Reject is chosen.
@@ -508,6 +521,8 @@ export function ApplicantDetailModal({
             <p className="text-sm text-gray-900 dark:text-slate-50 whitespace-pre-wrap">{applicant.rejection_reason || 'No reason was recorded.'}</p>
           </div>
         )}
+
+        {!readOnly && <NotesTimeline entries={stageNotes} />}
 
         {/* Emails sent to candidate & Communications */}
         {!readOnly && (

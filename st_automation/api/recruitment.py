@@ -1754,6 +1754,72 @@ def _resolve_department(department, company):
 		return None
 
 
+# (comment prefix, stage the note belongs to, label). The prefix is what the actions above write.
+_NOTE_PREFIXES = (
+	("Shortlisted by HR.", "Shortlisted", "Shortlisted"),
+	("Hiring Decision: SELECTED.", "Selected", "Selected"),
+	("Hiring Decision: ON BENCH / TALENT POOL.", "Talent Pool / Bench", "Moved to Talent Pool / Bench"),
+	("Reconsidered from Talent Pool / Bench", "Reconsidered", "Reconsidered"),
+	("Hiring Decision: REJECTED.", "Rejected", "Rejected"),
+)
+
+
+def _parse_note_comment(content):
+	"""Turn an HR action comment on a Job Applicant into {stage, label, note}, or None for
+	any other comment (system chatter, interview logs, feedback)."""
+	text = html.unescape(content or "").strip()
+	for prefix, stage, label in _NOTE_PREFIXES:
+		if text.startswith(prefix):
+			note = text[len(prefix):].strip()
+			# Only the actions that write a lead-in word get it removed; a free-text note that
+			# happens to start with "Notes:" on another action is kept as typed.
+			lead = {"Shortlisted": "Notes:", "Rejected": "Reason:"}.get(stage)
+			if lead and note.startswith(lead):
+				note = note[len(lead):].strip()
+			if stage == "Rejected" and note == "Not specified":
+				note = ""
+			if stage == "Reconsidered":
+				# "Reconsidered from Talent Pool / Bench for a new role. <note>"
+				note = text.split("for a new role.", 1)[1].strip() if "for a new role." in text else ""
+			return {"stage": stage, "label": label, "note": note}
+	return None
+
+
+@frappe.whitelist()
+def get_applicant_notes(applicant_id):
+	"""Stage-wise notes and decisions for a candidate (HR staff only): the intake note plus
+	every note HR typed in the shortlist / select / bench / reconsider / reject dialogs,
+	oldest first, each with who wrote it and when."""
+	try:
+		if not frappe.db.exists("Job Applicant", applicant_id):
+			return error_response(f"Applicant {applicant_id} does not exist.")
+		from st_automation.api.guard import MODULE_ROLES
+		if not set(frappe.get_roles()) & MODULE_ROLES["recruitment"]:
+			return error_response("You do not have permission to view candidate notes.")
+
+		def person(user):
+			return (frappe.db.get_value("User", user, "full_name") if user else None) or user or ""
+
+		entries = []
+		app = frappe.db.get_value("Job Applicant", applicant_id, ["notes", "owner", "creation"], as_dict=True)
+		if app and (app.notes or "").strip():
+			entries.append({"stage": "Applied", "label": "Application note", "note": html.unescape(frappe.utils.strip_html(app.notes)).strip(),
+				"by": "Candidate" if app.owner in (None, "Guest") else person(app.owner), "at": app.creation})
+		comments = frappe.get_all(
+			"Comment",
+			filters={"reference_doctype": "Job Applicant", "reference_name": applicant_id, "comment_type": "Comment"},
+			fields=["content", "comment_by", "owner", "creation"], order_by="creation asc",
+		)
+		for c in comments:
+			parsed = _parse_note_comment(c.content)
+			if parsed:
+				parsed.update({"by": person(c.comment_by or c.owner), "at": c.creation})
+				entries.append(parsed)
+		return success_response(entries)
+	except Exception as e:
+		return error_response(f"Error loading notes: {str(e)}", e)
+
+
 @frappe.whitelist()
 def record_decision(applicant_id, decision, notes=None, salary_offered=None, designation=None, email_subject=None, email_body=None):
 	"""

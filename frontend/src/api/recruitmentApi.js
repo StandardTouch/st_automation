@@ -45,6 +45,9 @@ export const recruitmentApi = {
   attachResume: (applicantId, resumeAttachment) =>
     callApi('st_automation.api.recruitment.attach_resume', { applicant_id: applicantId, resume_attachment: resumeAttachment }),
 
+  getApplicantNotes: (applicantId) =>
+    callApi('st_automation.api.recruitment.get_applicant_notes', { applicant_id: applicantId }, 'GET'),
+
   getApplicantEmails: (applicantId) =>
     callApi('st_automation.api.recruitment.get_applicant_emails', { applicant_id: applicantId }, 'GET'),
   

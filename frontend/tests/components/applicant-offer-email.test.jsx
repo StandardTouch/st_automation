@@ -8,6 +8,7 @@ const callApi = vi.fn();
 vi.mock('../../src/api/client', async (orig) => ({ ...(await orig()), callApi: (...a) => callApi(...a) }));
 vi.mock('../../src/api/recruitmentApi', () => ({
   recruitmentApi: {
+    getApplicantNotes: vi.fn().mockResolvedValue({ data: [] }),
     getApplicantEmails: vi.fn().mockResolvedValue({ data: [
       { name: 'E1', subject: 'Offer of Employment', recipients: 'c@x.com', creation: '2026-12-20 10:00:00', delivery_status: 'Sent',
         content: '<p>Hello body</p>', attachments: ['offer.pdf'] },
