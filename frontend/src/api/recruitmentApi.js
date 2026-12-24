@@ -28,7 +28,7 @@ export const recruitmentApi = {
       conflict_explanation: conflictExplanation || undefined,
     }),
   
-  recordDecision: (applicantId, decision, notes, salaryOffered, designation, emailSubject, emailBody) => 
+  recordDecision: (applicantId, decision, notes, salaryOffered, designation, emailSubject, emailBody, jobOpening) => 
     callApi('st_automation.api.recruitment.record_decision', {
       applicant_id: applicantId,
       decision,
@@ -36,7 +36,8 @@ export const recruitmentApi = {
       salary_offered: salaryOffered,
       designation,
       email_subject: emailSubject,
-      email_body: emailBody
+      email_body: emailBody,
+      job_opening: jobOpening,
     }),
 
   getRejectionEmailPreview: (applicantId) =>

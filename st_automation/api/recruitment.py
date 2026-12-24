@@ -121,8 +121,8 @@ def get_pipeline(job_opening=None, search=None, company=None):
 				"name", "applicant_name", "email_id", "phone_number",
 				"job_title", "status", "creation", "resume_attachment",
 				"booking_token", "booking_token_expiry", "talent_pool_tag",
-				"interview_rating_summary", "booked_slot_time"
-			],
+				"interview_rating_summary", "booked_slot_time",
+			] + [f for f in ("benched_from_stage", "reconsidered_from") if frappe.db.has_column("Job Applicant", f)],  # added by migrate
 			filters=filters,
 			or_filters=or_filters,
 			order_by="creation desc",
@@ -1173,6 +1173,8 @@ def get_applicant_details(applicant_id):
 			"talent_pool_tag": doc.talent_pool_tag,
 			"interview_rating_summary": doc.interview_rating_summary,
 			"booked_slot_time": doc.booked_slot_time,
+			"benched_from_stage": doc.get("benched_from_stage"),
+			"reconsidered_from": doc.get("reconsidered_from"),
 		}
 		if is_staff:
 			applicant["offer_letter_file"] = _offer_letter_on_file(doc.name)
@@ -1195,7 +1197,8 @@ def get_applicant_details(applicant_id):
 			# Interviewers get the profile and CV only: no booking token, decisions,
 			# other interviewers' feedback or linked employee.
 			for k in ("booking_token", "booking_token_expiry", "talent_pool_tag", "interview_rating_summary",
-				"booked_slot_time", "rejection_reason", "employee", "pipeline_stage", "status", "stage"):
+				"booked_slot_time", "rejection_reason", "employee", "pipeline_stage", "status", "stage",
+				"benched_from_stage", "reconsidered_from"):
 				applicant.pop(k, None)
 			applicant["read_only"] = True
 
@@ -1754,12 +1757,35 @@ def _resolve_department(department, company):
 		return None
 
 
+def _stage_label(doc):
+	"""Readable pipeline stage of a candidate, for remembering where they were benched from.
+	Uses the same derivation as the Kanban board so "back to <stage>" matches what HR saw."""
+	from st_automation.api.pipeline_stage import ACTIVE_STAGES
+	labels = dict(ACTIVE_STAGES)
+	stage_id = _derived_stage(doc.name)
+	if stage_id in labels:
+		return labels[stage_id]
+	return {"Open": "Applied", "Accepted": "Selected"}.get(doc.status, "Shortlisted")
+
+
+def _status_for_stage_label(label, fallback_status):
+	"""Job Applicant.status that reproduces a pipeline stage label."""
+	if label == "Applied":
+		return "Open"
+	if label in ("Selected", "Offer Sent", "Hired"):
+		return "Accepted"
+	if label in ("Shortlisted", "Interview Scheduled", "Interview Completed"):
+		return "Replied"
+	return fallback_status
+
+
 # (comment prefix, stage the note belongs to, label). The prefix is what the actions above write.
 _NOTE_PREFIXES = (
 	("Shortlisted by HR.", "Shortlisted", "Shortlisted"),
 	("Hiring Decision: SELECTED.", "Selected", "Selected"),
 	("Hiring Decision: ON BENCH / TALENT POOL.", "Talent Pool / Bench", "Moved to Talent Pool / Bench"),
 	("Reconsidered from Talent Pool / Bench", "Reconsidered", "Reconsidered"),
+	("Created from benched application", "Applied", "Created from an earlier application"),
 	("Hiring Decision: REJECTED.", "Rejected", "Rejected"),
 )
 
@@ -1779,8 +1805,20 @@ def _parse_note_comment(content):
 			if stage == "Rejected" and note == "Not specified":
 				note = ""
 			if stage == "Reconsidered":
-				# "Reconsidered from Talent Pool / Bench for a new role. <note>"
-				note = text.split("for a new role.", 1)[1].strip() if "for a new role." in text else ""
+				import re
+				# "... back to <stage>. <note>"  |  "... for a new role. Copy <id> created in Applied. <note>"
+				m = re.match(r"\s*(?:back to (?P<back>[^.]+)\.|for a new role\.(?: Copy \S+ created in Applied\.)?)\s*(?P<note>.*)$", note, re.S)
+				if m:
+					note = m.group("note").strip()
+					if m.group("back"):
+						label = f"Reconsidered: back to {m.group('back').strip()}"
+					else:
+						label = "Reconsidered for a new role"
+				else:
+					note = note.split("for a new role.", 1)[1].strip() if "for a new role." in note else ""
+			elif stage == "Applied":
+				# "Created from benched application <id> (reconsidered for a new role). <note>"
+				note = note.split(").", 1)[1].strip() if ")." in note else ""
 			return {"stage": stage, "label": label, "note": note}
 	return None
 
@@ -1821,16 +1859,20 @@ def get_applicant_notes(applicant_id):
 
 
 @frappe.whitelist()
-def record_decision(applicant_id, decision, notes=None, salary_offered=None, designation=None, email_subject=None, email_body=None):
+def record_decision(applicant_id, decision, notes=None, salary_offered=None, designation=None, email_subject=None, email_body=None, job_opening=None):
 	"""
 	1-Click Decision Engine:
 	- Select: moves to Selected, creates draft Job Offer
 	- Bench: tags as Talent Pool / Bench
 	- Reject: moves to Rejected, sends polite rejection email
+	- Reconsider: a benched candidate goes back to the stage they were benched from
+	- ReconsiderNew: a benched candidate keeps their old record untouched; a copy starts in Applied for `job_opening`
 	"""
 	try:
 		if not frappe.db.exists("Job Applicant", applicant_id):
 			return error_response(f"Applicant {applicant_id} does not exist.")
+		if decision in ("Bench", "Reconsider", "ReconsiderNew"):
+			ensure_custom_fields_exist()
 
 		doc = frappe.get_doc("Job Applicant", applicant_id)
 		email_info = None
@@ -1887,6 +1929,9 @@ def record_decision(applicant_id, decision, notes=None, salary_offered=None, des
 			message = f"{doc.applicant_name} marked as SELECTED and Job Offer drafted!"
 
 		elif decision == "Bench":
+			if doc.status != "Hold":  # benching twice must not overwrite where they came from
+				doc.benched_from_stage = _stage_label(doc)
+				doc.benched_from_status = _status_for_stage_label(doc.benched_from_stage, doc.status)
 			doc.status = "Hold"
 			doc.talent_pool_tag = "On Bench"
 			doc.add_comment("Comment", f"Hiring Decision: ON BENCH / TALENT POOL. {notes or ''}")
@@ -1921,25 +1966,58 @@ def record_decision(applicant_id, decision, notes=None, salary_offered=None, des
 			message = f"{doc.applicant_name} moved to Talent Pool / Bench and notified."
 
 		elif decision == "Reconsider":
-			# Completes the loop for benched candidates: brings them back into
-			# the active decision pipeline (same stage as "Replied", where the
-			# full Select/Bench/Reject decision set is available) instead of
-			# leaving them stuck on the bench forever with no way forward.
-			# "Replied" (not "Interview Completed") is the actual valid Job
-			# Applicant status value — confirmed both by the field's own
-			# validation error and by `submit_interview_feedback` (line 687
-			# above) already using "Replied" for this exact same transition.
-			# `talent_pool_tag` is a constrained Select too (options defined
-			# in setup.py: "", Shortlisted, On Bench, Future Pipeline,
-			# Rejected) — "Reconsidered" isn't one of them either. Clearing
-			# it back to blank is both valid and semantically right: once
-			# pulled out of the bench and back into active decision-making,
-			# they're no longer in a talent-pool state this field describes.
-			doc.status = "Replied"
-			doc.talent_pool_tag = ""
-			doc.add_comment("Comment", f"Reconsidered from Talent Pool / Bench for a new role. {notes or ''}")
+			# Back to the stage they were benched from. Interviews, feedback and offers were never
+			# touched by benching, so restoring the status restores the derived stage too.
+			if doc.status != "Hold":
+				return error_response("Only candidates on the bench can be reconsidered.")
+			back_status = doc.get("benched_from_status") or "Replied"  # older benched records have no memory: shortlisted
+			if back_status not in ("Open", "Replied", "Accepted"):
+				back_status = "Replied"
+			back_stage = doc.get("benched_from_stage") or "Shortlisted"
+			doc.status = back_status
+			# Select sets this tag; every other stage has none.
+			doc.talent_pool_tag = "Shortlisted" if back_status == "Accepted" else ""
+			doc.benched_from_status = ""
+			doc.benched_from_stage = ""
+			doc.add_comment("Comment", f"Reconsidered from Talent Pool / Bench back to {back_stage}. {notes or ''}")
 			doc.save(ignore_permissions=True)
-			message = f"{doc.applicant_name} moved back into the active pipeline for a new decision."
+			message = f"{doc.applicant_name} moved back to {back_stage}."
+
+		elif decision == "ReconsiderNew":
+			if doc.status != "Hold":
+				return error_response("Only candidates on the bench can be reconsidered.")
+			if not job_opening or not frappe.db.exists("Job Opening", job_opening):
+				return error_response("Please choose the job opening for the new application.")
+			opening_status = frappe.db.get_value("Job Opening", job_opening, "status")
+			if opening_status == "Closed":
+				return error_response("That job opening is closed. Please choose an open one.")
+			clash = frappe.db.exists("Job Applicant", {
+				"email_id": doc.email_id, "job_title": job_opening, "status": ["not in", ["Rejected", "Hold"]],
+			})
+			if clash:
+				return error_response(f"This candidate already has an active application for that opening ({clash}).")
+			new = frappe.copy_doc(doc)
+			new.status = "Open"
+			new.job_title = job_opening
+			new.talent_pool_tag = ""
+			new.interview_rating_summary = ""
+			new.booking_token = None
+			new.booking_token_expiry = None
+			new.booked_slot_time = None
+			new.benched_from_status = ""
+			new.benched_from_stage = ""
+			new.reconsidered_from = doc.name
+			new.insert(ignore_permissions=True)
+			opening_label = (frappe.db.get_value("Job Opening", job_opening, "job_title") or job_opening).replace(").", ") ")
+			new.add_comment("Comment", f"Created from benched application {doc.name} (reconsidered for a new role: {opening_label}). {notes or ''}")
+			# The old record stays on the bench with its pipeline, interviews and notes untouched.
+			doc.add_comment("Comment", f"Reconsidered from Talent Pool / Bench for a new role. Copy {new.name} created in Applied. {notes or ''}")
+			message = f"{doc.applicant_name} reconsidered for {opening_label}: a new application {new.name} was created in Applied. The earlier application stays on the bench."
+			frappe.db.commit()
+			return success_response({
+				"applicant_id": applicant_id, "decision": decision, "status": doc.status,
+				"new_applicant_id": new.name, "email": None,
+			}, message=message)
 
 		elif decision == "Reject":
 			doc.status = "Rejected"

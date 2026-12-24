@@ -29,6 +29,21 @@ class TestParseNoteComment(unittest.TestCase):
 		self.assertEqual((d["stage"], d["note"]), ("Reconsidered", "now fits the QA opening"))
 		self.assertEqual(P("Reconsidered from Talent Pool / Bench for a new role. ")["note"], "")
 
+	def test_reconsider_back_to_stage(self):
+		d = P("Reconsidered from Talent Pool / Bench back to Interview Completed. strong feedback")
+		self.assertEqual((d["stage"], d["label"], d["note"]), ("Reconsidered", "Reconsidered: back to Interview Completed", "strong feedback"))
+		self.assertEqual(P("Reconsidered from Talent Pool / Bench back to Shortlisted. ")["note"], "")
+
+	def test_reconsider_for_new_role_copy(self):
+		d = P("Reconsidered from Talent Pool / Bench for a new role. Copy HR-APP-2026-00099 created in Applied. fits the sales role. really")
+		self.assertEqual((d["label"], d["note"]), ("Reconsidered for a new role", "fits the sales role. really"))
+		self.assertEqual(P("Reconsidered from Talent Pool / Bench for a new role. Copy X created in Applied. ")["note"], "")
+
+	def test_created_from_benched_application(self):
+		d = P("Created from benched application HR-APP-1 (reconsidered for a new role: Sr. Dev). my note")
+		self.assertEqual((d["stage"], d["label"], d["note"]), ("Applied", "Created from an earlier application", "my note"))
+		self.assertEqual(P("Created from benched application HR-APP-1 (reconsidered for a new role: QA). ")["note"], "")
+
 	def test_html_escaped_and_multiline(self):
 		self.assertEqual(P("Hiring Decision: REJECTED. Reason: R&amp;D <b>lead</b> needed\nline two")["note"], "R&D <b>lead</b> needed\nline two")
 

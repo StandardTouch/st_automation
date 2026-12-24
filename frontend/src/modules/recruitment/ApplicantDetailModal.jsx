@@ -25,6 +25,7 @@ export function ApplicantDetailModal({
   applicant,
   onShortlist,
   onDecision,
+  jobOpenings = [],
   onRefresh,
   onResumeAttached,
   isActionLoading,
@@ -36,12 +37,17 @@ export function ApplicantDetailModal({
   const [decisionNotes, setDecisionNotes] = useState('');
   const [isDecisionOpen, setIsDecisionOpen] = useState(false);
   const [selectedDecision, setSelectedDecision] = useState(null);
+  // Reconsidering a benched candidate: 'same' = back to where they were benched from, 'new' = a copy starts in Applied.
+  const [reconsiderMode, setReconsiderMode] = useState('same');
+  const [reconsiderOpening, setReconsiderOpening] = useState('');
   // Notes typed for one candidate must never show up for the next one: clear the decision dialog
   // whenever the candidate changes or the panel closes (not only after a successful submit).
   useEffect(() => {
     setDecisionNotes('');
     setIsDecisionOpen(false);
     setSelectedDecision(null);
+    setReconsiderMode('same');
+    setReconsiderOpening('');
   }, [applicant?.name, isOpen]);
 
   // 3-Round Interview State. `initialSchedulingOpen` lets the Kanban card's
@@ -287,6 +293,8 @@ export function ApplicantDetailModal({
   const handleTriggerDecision = (type) => {
     decisionSentRef.current = false;
     setDecisionNotes('');
+    setReconsiderMode('same');
+    setReconsiderOpening('');
     setSelectedDecision(type);
     setIsDecisionOpen(true);
     if (type === 'Reject') {
@@ -306,11 +314,17 @@ export function ApplicantDetailModal({
         return;
       }
       const isReject = selectedDecision === 'Reject';
+      const isReconsider = selectedDecision === 'Reconsider';
+      if (isReconsider && reconsiderMode === 'new' && !reconsiderOpening) {
+        addToast('Please choose the job opening for the new application.', 'error');
+        return;
+      }
       decisionSentRef.current = true;
       onDecision(
-        applicant.name, selectedDecision, decisionNotes,
+        applicant.name, isReconsider && reconsiderMode === 'new' ? 'ReconsiderNew' : selectedDecision, decisionNotes,
         isReject && sendRejectEmail ? rejectEmail.subject : undefined,
         isReject && sendRejectEmail ? rejectEmail.body : undefined,
+        isReconsider && reconsiderMode === 'new' ? reconsiderOpening : undefined,
       );
       setIsDecisionOpen(false);
       setDecisionNotes('');
@@ -1096,7 +1110,7 @@ export function ApplicantDetailModal({
                 isLoading={isActionLoading}
                 onClick={() => handleTriggerDecision('Reconsider')}
               >
-                Reconsider for New Role
+                Reconsider
               </Button>
               <Button
                 variant="danger"
@@ -1121,7 +1135,7 @@ export function ApplicantDetailModal({
             <p className="text-sm text-gray-500 dark:text-slate-400">
               {selectedDecision === 'Select' && 'This will mark candidate as Selected and move them to the Selected stage.'}
               {selectedDecision === 'Bench' && 'This will move candidate to Talent Pool / Bench and send them a polite "keeping you in mind" email.'}
-              {selectedDecision === 'Reconsider' && 'This will move the candidate back into the active pipeline so you can make a fresh Select / Bench / Reject decision for a new role.'}
+              {selectedDecision === 'Reconsider' && 'Take this candidate off the bench. Choose where they go.'}
               {selectedDecision === 'Reject' && 'This will mark candidate as Rejected. Review or edit the email below before it is sent.'}
             </p>
             {selectedDecision === 'Select' && (
@@ -1136,6 +1150,44 @@ export function ApplicantDetailModal({
                   No interview feedback has been submitted yet.
                 </p>
               ) : null
+            )}
+
+            {selectedDecision === 'Reconsider' && (
+              <div className="space-y-3 border border-gray-200 dark:border-slate-700 rounded-xl p-3 bg-gray-50 dark:bg-slate-900/50">
+                <div>
+                  <label htmlFor="reconsider-mode" className="block text-sm font-bold text-gray-700 dark:text-slate-200 mb-1">Reconsider</label>
+                  <select
+                    id="reconsider-mode"
+                    value={reconsiderMode}
+                    onChange={(e) => setReconsiderMode(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-gray-900 dark:text-slate-50 focus:outline-none focus:border-accent"
+                  >
+                    <option value="same">Back to {applicant.benched_from_stage || 'Shortlisted'} (where they were benched from)</option>
+                    <option value="new">For a new role (a copy starts in Applied)</option>
+                  </select>
+                  <p className="text-caption text-gray-500 dark:text-slate-400 mt-1">
+                    {reconsiderMode === 'same'
+                      ? 'Their interviews, feedback and notes stay as they were.'
+                      : 'This application stays on the bench with its interviews and notes. A new application is created in Applied.'}
+                  </p>
+                </div>
+                {reconsiderMode === 'new' && (
+                  <div>
+                    <label htmlFor="reconsider-opening" className="block text-sm font-bold text-gray-700 dark:text-slate-200 mb-1">Job opening for the new application *</label>
+                    <select
+                      id="reconsider-opening"
+                      value={reconsiderOpening}
+                      onChange={(e) => setReconsiderOpening(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-gray-900 dark:text-slate-50 focus:outline-none focus:border-accent"
+                    >
+                      <option value="">Select a job opening...</option>
+                      {jobOpenings.filter((j) => j.status !== 'Closed').map((j) => (
+                        <option key={j.name} value={j.name}>{j.job_title || j.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
             )}
 
             <div>

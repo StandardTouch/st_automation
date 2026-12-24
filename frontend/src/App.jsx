@@ -453,10 +453,10 @@ export function AppContent() {
     }
   };
 
-  const handleDecision = async (applicantId, decision, notes, emailSubject, emailBody) => {
+  const handleDecision = async (applicantId, decision, notes, emailSubject, emailBody, jobOpening) => {
     setIsActionLoading(true);
     try {
-      const res = await recruitmentApi.recordDecision(applicantId, decision, notes, undefined, undefined, emailSubject, emailBody);
+      const res = await recruitmentApi.recordDecision(applicantId, decision, notes, undefined, undefined, emailSubject, emailBody, jobOpening);
       addToast(res.message || `Decision recorded: ${decision}`, 'success');
       loadRecruitment();
       setActiveApplicant(null);
@@ -922,6 +922,7 @@ export function AppContent() {
         applicant={activeApplicant}
         onShortlist={handleShortlist}
         onDecision={handleDecision}
+        jobOpenings={jobOpenings}
         onRefresh={loadRecruitment}
         onOpenFeedback={(item) => setActiveInterviewForFeedback(item)}
         onResumeAttached={async (name) => {
