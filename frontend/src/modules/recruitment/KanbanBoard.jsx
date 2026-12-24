@@ -42,6 +42,7 @@ export function KanbanBoard({
     { id: 'interview_completed', label: 'Interview Completed', border: 'border-indigo-500/40', bg: 'bg-indigo-500/10' },
     { id: 'selected', label: 'Selected', border: 'border-emerald-500/40', bg: 'bg-emerald-500/10' },
     { id: 'offer_sent', label: 'Offer Sent', border: 'border-teal-500/40', bg: 'bg-teal-500/10' },
+    { id: 'offer_accepted', label: 'Offer Accepted', border: 'border-lime-500/40', bg: 'bg-lime-500/10' },
   ];
 
   const decisionStages = [
@@ -269,7 +270,7 @@ export function KanbanBoard({
                       )}
 
                       {/* Who the offer went to */}
-                      {applicant.offer && (col.id === 'offer_sent' || col.id === 'selected') && (
+                      {applicant.offer && (col.id === 'offer_sent' || col.id === 'offer_accepted' || col.id === 'selected') && (
                         <div className="text-label text-brand-grey space-y-0.5">
                           {applicant.offer.sent_to ? (
                             <div>Offer sent to <span className="font-semibold text-gray-700 dark:text-slate-200 break-all">{applicant.offer.sent_to}</span></div>
@@ -355,8 +356,18 @@ export function KanbanBoard({
                             onClick={(e) => { e.stopPropagation(); onOpenOffers(applicant); }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-label font-bold whitespace-nowrap bg-accent hover:bg-accent-hover text-white transition-colors"
                           >
+                            <FileText className="h-3 w-3" />
+                            <span>View offer</span>
+                          </button>
+                        )}
+
+                        {col.id === 'offer_accepted' && (
+                          <button
+                            onClick={(e) => { e.stopPropagation(); onOpenApplicant(applicant); }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-label font-bold whitespace-nowrap bg-accent hover:bg-accent-hover text-white transition-colors"
+                          >
                             <UserCheck className="h-3 w-3" />
-                            <span>{applicant.offer?.status === 'Accepted' ? 'Complete hiring' : 'View offer'}</span>
+                            <span>Onboard</span>
                           </button>
                         )}
 

@@ -70,12 +70,34 @@ class TestStage(unittest.TestCase):
 		self.assertEqual(stage(status="Accepted", offer=o), "offer_sent")
 		self.assertIn("Awaiting response", labels(status="Accepted", offer=o))
 
-	def test_offer_accepted_is_badge_not_hired(self):
+	def test_accepted_offer_is_its_own_stage_not_hired(self):
 		o = {"status": "Accepted", "comm_state": "sent"}
-		self.assertEqual(stage(status="Accepted", offer=o), "offer_sent")
-		self.assertIn("Accepted - ready to hire", labels(status="Accepted", offer=o))
+		self.assertEqual(stage(status="Accepted", offer=o), "offer_accepted")
+		self.assertNotIn("Offer email not verified", labels(status="Accepted", offer=o))
 		o["comm_state"] = "queued"
-		self.assertIn("Send not verified", labels(status="Accepted", offer=o))
+		self.assertNotIn("Offer email not verified", labels(status="Accepted", offer=o))
+		o["comm_state"] = "none"
+		self.assertIn("Offer email not verified", labels(status="Accepted", offer=o))
+		self.assertEqual(stage(status="Accepted", offer=o), "offer_accepted")
+
+	def test_signed_contract_badge_only_when_on_file(self):
+		o = {"status": "Accepted", "comm_state": "sent"}
+		self.assertNotIn("Signed contract on file", labels(status="Accepted", offer=o))
+		self.assertIn("Signed contract on file", labels(status="Accepted", offer=dict(o, signed_contract="/files/c.pdf")))
+
+	def test_accepted_offer_wins_over_status_open_or_replied(self):
+		o = {"status": "Accepted", "comm_state": "sent"}
+		for st in ("Open", "Replied", "Accepted"):
+			self.assertEqual(stage(status=st, offer=o), "offer_accepted")
+
+	def test_declined_or_awaiting_offer_is_not_offer_accepted(self):
+		self.assertEqual(stage(status="Accepted", offer={"status": "Rejected", "comm_state": "sent"}), "selected")
+		self.assertEqual(stage(status="Accepted", offer={"status": "Awaiting Response", "comm_state": "none"}), "selected")
+
+	def test_bench_and_reject_beat_offer_accepted(self):
+		o = {"status": "Accepted", "comm_state": "sent"}
+		self.assertEqual(stage(status="Hold", offer=o), "bench")
+		self.assertEqual(stage(status="Rejected", offer=o), "rejected")
 
 	def test_hired_beats_everything(self):
 		self.assertEqual(stage(status="Rejected", employee="EMP-1", offer={"status": "Accepted", "comm_state": "sent"}), "hired")

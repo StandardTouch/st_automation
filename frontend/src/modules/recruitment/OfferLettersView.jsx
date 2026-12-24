@@ -14,6 +14,7 @@ import { useEscapeClose } from '../../components/common/useEscapeClose';
 import { Portal } from '../../components/common/Portal';
 import { DialogA11y } from '../../components/common/DialogA11y';
 import { confirmAction } from '../../components/common/ConfirmDialog';
+import { OnboardDialog } from './OnboardDialog';
 
 export function OfferLettersView({
   offers = [],
@@ -41,6 +42,7 @@ export function OfferLettersView({
   useEscapeClose(!!selectedOffer && !!previewHtml, () => { setSelectedOffer(null); setPreviewHtml(''); });
   const [isSending, setIsSending] = useState(false);
   const [onboardingOffer, setOnboardingOffer] = useState(null);
+  const [onboardTarget, setOnboardTarget] = useState(null);
 
   // Form State for Generator
   const [formData, setFormData] = useState({
@@ -120,17 +122,12 @@ export function OfferLettersView({
     }
   };
 
-  const handleOnboardOffer = async (offerName) => {
-    const target = offers.find((o) => o.name === offerName);
-    if (!(await confirmAction({
-      title: 'Onboard as employee?',
-      message: `This creates an Employee record for ${target?.applicant_name || 'the candidate'} and starts their onboarding checklist. It cannot be undone from here.`,
-      confirmLabel: 'Create employee',
-    }))) return;
+  const handleOnboardOffer = async (offerName, options) => {
     setOnboardingOffer(offerName);
     try {
-      const res = await offerLetterApi.onboardFromOffer(offerName);
-      addToast(res.message || 'Successfully onboarded candidate as Employee in ERPNext!', 'success');
+      const res = await offerLetterApi.onboardFromOffer(offerName, options);
+      addToast(res.message || 'Successfully onboarded candidate as Employee in ERPNext!', res.data?.warnings?.length ? 'warning' : 'success');
+      setOnboardTarget(null);
       if (onRefresh) onRefresh();
     } catch (err) {
       addToast(err.message || 'Failed to onboard candidate', 'error');
@@ -469,7 +466,7 @@ export function OfferLettersView({
                                 icon={UserCheck}
                                 isLoading={onboardingOffer === offer.name}
                                 disabled={Boolean(onboardingOffer)}
-                                onClick={() => handleOnboardOffer(offer.name)}
+                                onClick={() => setOnboardTarget(offer)}
                               >
                                 Onboard Employee
                               </Button>
@@ -1097,6 +1094,14 @@ export function OfferLettersView({
           </div>
         </div></DialogA11y></Portal>
       )}
+
+      <OnboardDialog
+        isOpen={Boolean(onboardTarget)}
+        onClose={() => setOnboardTarget(null)}
+        offerName={onboardTarget?.name}
+        candidateName={onboardTarget?.applicant_name}
+        onConfirm={(options) => handleOnboardOffer(onboardTarget.name, options)}
+      />
     </div>
   );
 }

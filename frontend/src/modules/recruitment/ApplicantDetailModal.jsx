@@ -17,6 +17,8 @@ import { useToast } from '../../components/common/Toast';
 import EmployeeSelect from '../../components/EmployeeSelect';
 import { DateInput } from '../../components/common/DateInput';
 import { confirmAction } from '../../components/common/ConfirmDialog';
+import { OnboardDialog } from './OnboardDialog';
+import { AcceptOfferDialog } from './AcceptOfferDialog';
 
 export function ApplicantDetailModal({
   reloadKey,
@@ -291,9 +293,71 @@ export function ApplicantDetailModal({
   }, [isOfferLetterOpen, applicant]);
   const [offerLetterFile, setOfferLetterFile] = useState(null);
   const [isSendingOffer, setIsSendingOffer] = useState(false);
-  const [isOnboarding, setIsOnboarding] = useState(false);
+  const [isOnboardOpen, setIsOnboardOpen] = useState(false);
+  const [isAcceptOpen, setIsAcceptOpen] = useState(false);
+  const [isUploadingContract, setIsUploadingContract] = useState(false);
+  const [contractError, setContractError] = useState('');
 
   if (!applicant) return null;
+
+  const handleContractUpload = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file || isUploadingContract) return;
+    if (!/\.(pdf|doc|docx|png|jpe?g)$/i.test(file.name)) { setContractError('Use a PDF, Word document or image.'); return; }
+    if (file.size > 10 * 1024 * 1024) { setContractError('The file must be 10MB or smaller.'); return; }
+    setContractError('');
+    setIsUploadingContract(true);
+    try {
+      const uploaded = await uploadFile(file, { isPrivate: true, doctype: 'Job Applicant', docname: applicant.name });
+      const res = await recruitmentApi.attachSignedContract(applicant.name, uploaded.file_url);
+      addToast(res.message || 'Signed contract saved.', 'success');
+      onResumeAttached && onResumeAttached(applicant.name);
+      onRefresh && onRefresh();
+    } catch (err) {
+      setContractError(err.message || 'Failed to upload the signed contract');
+    } finally {
+      setIsUploadingContract(false);
+    }
+  };
+
+  const handleRemoveContract = async () => {
+    if (!(await confirmAction({ title: 'Remove signed contract?', message: 'The file is detached from this candidate.', confirmLabel: 'Remove', tone: 'danger' }))) return;
+    try {
+      const res = await recruitmentApi.removeSignedContract(applicant.name);
+      addToast(res.message || 'Signed contract removed.', 'success');
+      onResumeAttached && onResumeAttached(applicant.name);
+      onRefresh && onRefresh();
+    } catch (err) {
+      setContractError(err.message || 'Failed to remove the signed contract');
+    }
+  };
+
+  // The candidate said yes (by email or in person). Optionally keeps the signed contract in the same step.
+  const handleAcceptOffer = async (file) => {
+    let fileUrl;
+    if (file) {
+      const uploaded = await uploadFile(file, { isPrivate: true, doctype: 'Job Applicant', docname: applicant.name });
+      fileUrl = uploaded.file_url;
+    }
+    const res = await recruitmentApi.acceptOffer(applicant.offer.name, fileUrl);
+    addToast(res.message || 'Offer marked as accepted.', 'success');
+    setIsAcceptOpen(false);
+    onResumeAttached && onResumeAttached(applicant.name);
+    onRefresh && onRefresh();
+  };
+
+  const handleOnboard = async (options) => {
+    try {
+      const res = await recruitmentApi.onboardCandidate(applicant.name, options);
+      addToast(res.message || 'Successfully onboarded as Employee!', res.data?.warnings?.length ? 'warning' : 'success');
+      setIsOnboardOpen(false);
+      onRefresh && onRefresh();
+      onClose();
+    } catch (err) {
+      addToast(err.message || 'Failed to onboard candidate', 'error');
+    }
+  };
 
   const handleTriggerDecision = (type) => {
     decisionSentRef.current = false;
@@ -438,6 +502,7 @@ export function ApplicantDetailModal({
             { id: 'interview_completed', label: 'Reviewed' },
             { id: 'selected', label: 'Selected' },
             { id: 'offer_sent', label: 'Offer Sent' },
+            { id: 'offer_accepted', label: 'Accepted' },
             { id: 'hired', label: 'Hired' },
           ];
           const stage = applicant.pipeline_stage || (applicant.stage === 'Accepted' ? 'selected' : applicant.stage === 'Replied' ? 'shortlisted' : 'applied');
@@ -527,7 +592,7 @@ export function ApplicantDetailModal({
             </div>
             <div className="min-w-0">
               <span className="text-label font-semibold text-gray-500 dark:text-slate-400 block">Current Stage</span>
-              <Badge variant="primary">{({ applied: 'Applied', shortlisted: 'Shortlisted', interview_scheduled: 'Interview Scheduled', interview_completed: 'Interview Completed', selected: 'Selected', offer_sent: 'Offer Sent', hired: 'Hired', bench: 'Talent Pool / Bench', rejected: 'Rejected' })[applicant.pipeline_stage] || ({ Open: 'Applied', Replied: 'Shortlisted' })[applicant.stage || applicant.status] || applicant.stage || applicant.status}</Badge>
+              <Badge variant="primary">{({ applied: 'Applied', shortlisted: 'Shortlisted', interview_scheduled: 'Interview Scheduled', interview_completed: 'Interview Completed', selected: 'Selected', offer_sent: 'Offer Sent', offer_accepted: 'Offer Accepted', hired: 'Hired', bench: 'Talent Pool / Bench', rejected: 'Rejected' })[applicant.pipeline_stage] || ({ Open: 'Applied', Replied: 'Shortlisted' })[applicant.stage || applicant.status] || applicant.stage || applicant.status}</Badge>
             </div>
           </div>
           )}
@@ -824,6 +889,42 @@ export function ApplicantDetailModal({
           </div>
         )}
 
+        {/* Signed contract: optional, once the candidate has accepted the offer */}
+        {!readOnly && ['offer_accepted', 'hired'].includes(applicant.pipeline_stage) && (
+          <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl p-5 shadow-sm space-y-3" data-testid="signed-contract">
+            <h3 className="text-sm font-bold text-gray-900 dark:text-slate-50 flex items-center gap-2">
+              <FileText className="h-4 w-4 text-brand-red" />
+              <span>Signed Contract</span>
+              <span className="text-xs font-semibold text-gray-400 dark:text-slate-500">Optional</span>
+            </h3>
+            {applicant.signed_contract ? (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <a href={applicant.signed_contract} target="_blank" rel="noreferrer" className="text-sm font-semibold text-accent hover:text-accent-hover break-all">
+                  {decodeURIComponent(applicant.signed_contract.split('/').pop() || 'Signed contract')}
+                </a>
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700">
+                    {isUploadingContract ? 'Replacing...' : 'Replace'}
+                    <input type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" className="hidden" disabled={isUploadingContract} onChange={handleContractUpload} />
+                  </label>
+                  <button type="button" onClick={handleRemoveContract} className="text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-500/10">
+                    Remove
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-gray-500 dark:text-slate-400">Upload the signed copy if you have it. You can onboard the employee without it.</p>
+                <label className="text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-slate-200 cursor-pointer hover:bg-gray-200 dark:hover:bg-slate-600">
+                  {isUploadingContract ? 'Uploading...' : 'Upload signed contract'}
+                  <input type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" className="hidden" disabled={isUploadingContract} onChange={handleContractUpload} />
+                </label>
+              </div>
+            )}
+            {contractError && <p role="alert" className="text-xs font-semibold text-rose-600 dark:text-rose-300">{contractError}</p>}
+          </div>
+        )}
+
         {/* Inline CV / Resume Viewer */}
         <div className="space-y-3">
           <div className="flex items-center justify-between">
@@ -1028,7 +1129,7 @@ export function ApplicantDetailModal({
               both enabled — no new credentials needed). Onboard as Employee
               stays a separate, deliberate step HR takes once the candidate
               has actually confirmed acceptance. */}
-          {applicant.stage === 'Accepted' && (
+          {(applicant.stage === 'Accepted' || applicant.pipeline_stage === 'offer_accepted') && (
             <div className="flex items-center justify-end gap-2.5 w-full">
               {!applicant.employee && (
                 <>
@@ -1048,13 +1149,15 @@ export function ApplicantDetailModal({
                     Talent Pool / Bench
                   </Button>
 
-                  <Button
-                    variant="secondary"
-                    icon={Send}
-                    onClick={() => setIsOfferLetterOpen(true)}
-                  >
-                    Send Offer Letter
-                  </Button>
+                  {applicant.pipeline_stage !== 'offer_accepted' && (
+                    <Button
+                      variant="secondary"
+                      icon={Send}
+                      onClick={() => setIsOfferLetterOpen(true)}
+                    >
+                      Send Offer Letter
+                    </Button>
+                  )}
                 </>
               )}
 
@@ -1063,32 +1166,26 @@ export function ApplicantDetailModal({
                   <UserCheck className="h-4 w-4" />
                   Onboarded as {applicant.employee}
                 </span>
-              ) : (
+              ) : applicant.pipeline_stage === 'offer_accepted' ? (
                 <Button
                   variant="primary"
                   icon={UserCheck}
-                  isLoading={isOnboarding || isActionLoading}
-                  disabled={isOnboarding || isActionLoading}
-                  onClick={async () => {
-                    if (isOnboarding || isActionLoading) return;
-                    setIsOnboarding(true);
-                    try {
-                      const res = await callApi('st_automation.api.recruitment.onboard_candidate', { applicant_id: applicant.name });
-                      addToast(res.message || 'Successfully onboarded as Employee!', 'success');
-                      if (onRefresh) {
-                        onRefresh();
-                      }
-                      onClose();
-                    } catch (err) {
-                      addToast(err.message || 'Failed to onboard candidate', 'error');
-                    } finally {
-                      setIsOnboarding(false);
-                    }
-                  }}
+                  isLoading={isActionLoading}
+                  disabled={isActionLoading}
+                  onClick={() => setIsOnboardOpen(true)}
                 >
-                  {isOnboarding ? 'Onboarding Employee...' : 'Onboard as Employee'}
+                  Onboard as Employee
                 </Button>
-              )}
+              ) : applicant.offer && !['Draft', 'Accepted', 'Rejected'].includes(applicant.offer.status) && applicant.pipeline_stage !== 'offer_accepted' ? (
+                <Button
+                  variant="primary"
+                  icon={CheckCircle}
+                  disabled={isActionLoading}
+                  onClick={() => setIsAcceptOpen(true)}
+                >
+                  Mark Offer Accepted
+                </Button>
+              ) : null}
             </div>
           )}
 
@@ -1252,6 +1349,21 @@ export function ApplicantDetailModal({
           </div>
         </div>
       )}
+
+      <AcceptOfferDialog
+        isOpen={isAcceptOpen}
+        onClose={() => setIsAcceptOpen(false)}
+        candidateName={applicant.applicant_name}
+        onConfirm={handleAcceptOffer}
+      />
+
+      <OnboardDialog
+        isOpen={isOnboardOpen}
+        onClose={() => setIsOnboardOpen(false)}
+        applicantId={applicant.name}
+        candidateName={applicant.applicant_name}
+        onConfirm={handleOnboard}
+      />
 
       {/* Send Offer Letter — requires an actual file upload, nothing is
           auto-generated. The uploaded file is attached to the email

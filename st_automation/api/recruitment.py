@@ -30,7 +30,7 @@ def get_recruitment_overview():
 		shortlisted = n("shortlisted")
 		interviews_scheduled = n("interview_scheduled")
 		decisions_pending = n("interview_completed")
-		selected = n("selected", "offer_sent", "hired")
+		selected = n("selected", "offer_sent", "offer_accepted", "hired")
 		active_jobs = frappe.db.count("Job Opening", {"status": "Open"})
 
 		# Upcoming interviews
@@ -122,7 +122,7 @@ def get_pipeline(job_opening=None, search=None, company=None):
 				"job_title", "status", "creation", "resume_attachment",
 				"booking_token", "booking_token_expiry", "talent_pool_tag",
 				"interview_rating_summary", "booked_slot_time",
-			] + [f for f in ("benched_from_stage", "reconsidered_from") if frappe.db.has_column("Job Applicant", f)],  # added by migrate
+			] + [f for f in ("benched_from_stage", "reconsidered_from", "signed_contract") if frappe.db.has_column("Job Applicant", f)],  # added by migrate
 			filters=filters,
 			or_filters=or_filters,
 			order_by="creation desc",
@@ -206,11 +206,14 @@ def get_pipeline(job_opening=None, search=None, company=None):
 
 			# New Kanban stage, derived from the real records (see pipeline_stage.py).
 			expiry = app.get("booking_token_expiry")
+			offer_fact = f.get("offer")
+			if offer_fact:
+				offer_fact = dict(offer_fact, signed_contract=app.get("signed_contract"))
 			pstage, badges = derive_stage({
 				"status": raw_status,
 				"talent_pool_tag": talent_pool,
 				"employee": app["employee"],
-				"offer": f.get("offer"),
+				"offer": offer_fact,
 				"selected_decision": f.get("selected_decision"),
 				"interviews": f.get("interviews") or [],
 				"booking_token": booking_token,
@@ -219,7 +222,7 @@ def get_pipeline(job_opening=None, search=None, company=None):
 			})
 			app["pipeline_stage"] = pstage
 			app["pipeline_badges"] = [{"label": l, "tone": t} for l, t in badges]
-			app["offer"] = f.get("offer")
+			app["offer"] = offer_fact
 			ivs = f.get("interviews") or []
 			need = sum(interview_feedback_needed(i.get("assigned")) for i in ivs)
 			have = sum(min(i.get("feedback") or 0, interview_feedback_needed(i.get("assigned"))) for i in ivs)
@@ -1195,9 +1198,14 @@ def get_applicant_details(applicant_id):
 			"booked_slot_time": doc.booked_slot_time,
 			"benched_from_stage": doc.get("benched_from_stage"),
 			"reconsidered_from": doc.get("reconsidered_from"),
+			"signed_contract": doc.get("signed_contract"),
 		}
 		if is_staff:
 			applicant["offer_letter_file"] = _offer_letter_on_file(doc.name)
+			latest_offer = frappe.db.get_value(
+				"Job Offer", {"job_applicant": doc.name, "docstatus": ["!=", 2]}, ["name", "status"], as_dict=True, order_by="creation desc"
+			)
+			applicant["offer"] = {"name": latest_offer.name, "status": latest_offer.status} if latest_offer else None
 		if doc.status == "Rejected":
 			for c in frappe.get_all(
 				"Comment",
@@ -1218,7 +1226,7 @@ def get_applicant_details(applicant_id):
 			# other interviewers' feedback or linked employee.
 			for k in ("booking_token", "booking_token_expiry", "talent_pool_tag", "interview_rating_summary",
 				"booked_slot_time", "rejection_reason", "employee", "pipeline_stage", "status", "stage",
-				"benched_from_stage", "reconsidered_from"):
+				"benched_from_stage", "reconsidered_from", "signed_contract"):
 				applicant.pop(k, None)
 			applicant["read_only"] = True
 
@@ -2479,8 +2487,229 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 		return error_response(f"Error sending offer letter: {str(e)}", e)
 
 
+ONBOARD_ROLES = {"System Manager", "HR Manager", "HR User", "Payroll Manager"}
+CONTRACT_EXT = (".pdf", ".doc", ".docx", ".png", ".jpg", ".jpeg")
+
+
+def _accepted_offer(applicant_id):
+	"""Name of the candidate's accepted, non-cancelled Job Offer, or None."""
+	return frappe.db.get_value(
+		"Job Offer", {"job_applicant": applicant_id, "status": "Accepted", "docstatus": ["!=", 2]}, "name", order_by="creation desc"
+	)
+
+
+def onboarding_flags(assign_leaves=1, create_user=1, assign_department=1, leave_policy=None):
+	"""The three optional onboarding steps; all on unless the caller turns them off."""
+	return {
+		"assign_leaves": bool(frappe.utils.cint(assign_leaves)),
+		"create_user": bool(frappe.utils.cint(create_user)),
+		"assign_department": bool(frappe.utils.cint(assign_department)),
+		"leave_policy": (leave_policy or "").strip() or None,
+	}
+
+
+def _leave_policies():
+	"""Submitted leave policies, newest first. Newest is the default: older ones are last year's."""
+	return frappe.get_all("Leave Policy", filters={"docstatus": 1}, pluck="name", order_by="creation desc")
+
+
+def _opening_department(job_opening):
+	if not job_opening or not frappe.db.exists("Job Opening", job_opening):
+		return None
+	dept = frappe.db.get_value("Job Opening", job_opening, "department")
+	return dept if dept and frappe.db.exists("Department", dept) else None
+
+
 @frappe.whitelist()
-def onboard_candidate(applicant_id):
+def get_onboarding_options(applicant_id=None, offer_name=None):
+	"""What the onboarding dialog needs: the department the job opening implies, the leave policies, and whether a user already exists."""
+	frappe.only_for(ONBOARD_ROLES | {"Administrator"})
+	if not applicant_id and offer_name:
+		applicant_id = frappe.db.get_value("Job Offer", offer_name, "job_applicant")
+	if not applicant_id or not frappe.db.exists("Job Applicant", applicant_id):
+		return error_response("Candidate not found.")
+	a = frappe.db.get_value("Job Applicant", applicant_id, ["email_id", "job_title"], as_dict=True)
+	policies = _leave_policies()
+	return success_response({
+		"department": _opening_department(a.job_title),
+		"leave_policies": policies,
+		"default_leave_policy": policies[0] if policies else None,
+		"user_exists": bool(a.email_id and frappe.db.exists("User", a.email_id)),
+		"email": a.email_id,
+	})
+
+
+def _assign_leaves(emp, leave_policy):
+	"""Create and submit a Leave Policy Assignment. Returns a warning string or None."""
+	policies = _leave_policies()
+	policy = leave_policy or (policies[0] if policies else None)
+	if not policy:
+		return "No leave policy exists, so no leaves were assigned."
+	if policy not in policies:
+		return f"Leave policy {policy} is not available, so no leaves were assigned."
+	period = frappe.db.get_value(
+		"Leave Period",
+		{"is_active": 1, "company": emp.company, "from_date": ["<=", emp.date_of_joining], "to_date": [">=", emp.date_of_joining]},
+		"name",
+	)
+	lpa = frappe.new_doc("Leave Policy Assignment")
+	lpa.employee = emp.name
+	lpa.company = emp.company
+	lpa.leave_policy = policy
+	if period:
+		lpa.assignment_based_on = "Leave Period"
+		lpa.leave_period = period
+		lpa.effective_from, lpa.effective_to = frappe.db.get_value("Leave Period", period, ["from_date", "to_date"])
+	else:
+		# Same window HRMS picks when there is no period: from joining date for a year.
+		lpa.effective_from = emp.date_of_joining
+		lpa.effective_to = frappe.utils.get_last_day(frappe.utils.add_months(emp.date_of_joining, 12))
+	lpa.insert(ignore_permissions=True)
+	lpa.submit()
+	return None
+
+
+def _create_user(emp):
+	"""Create (or reuse) the login User for the employee and link it. Returns a warning string or None."""
+	email = emp.company_email or emp.personal_email
+	if not email:
+		return "The candidate has no email address, so no user was created."
+	new_user = None
+	if frappe.db.exists("User", email):
+		taken = frappe.db.get_value("Employee", {"user_id": email, "name": ["!=", emp.name]}, "name")
+		if taken:
+			return f"User {email} already belongs to employee {taken}, so it was not linked."
+		user_name = email
+	else:
+		user = frappe.get_doc({
+			"doctype": "User", "email": email, "first_name": emp.first_name, "last_name": emp.last_name,
+			"send_welcome_email": 0, "enabled": 1, "user_type": "System User",
+		})
+		user.flags.ignore_permissions = True
+		user.insert(ignore_permissions=True)
+		user_name = user.name
+		new_user = user
+	# A direct write: a full save re-runs HRMS onboarding validation that can reject an employee that was just created.
+	frappe.db.set_value("Employee", emp.name, "user_id", user_name)
+	emp.user_id = user_name
+	if new_user:
+		# ERPNext drops the Employee role from a user no employee points to yet, so add it after linking.
+		new_user.add_roles("Employee")
+	return None
+
+
+def _apply_onboarding_steps(emp, flags):
+	"""Optional steps run after the employee exists. One failing never undoes the employee: each reports a warning."""
+	warnings = []
+	for enabled, step, label in ((flags["create_user"], lambda: _create_user(emp), "User"),
+		(flags["assign_leaves"], lambda: _assign_leaves(emp, flags["leave_policy"]), "Leaves")):
+		if not enabled:
+			continue
+		try:
+			warn = step()
+		except Exception as e:
+			frappe.db.rollback()
+			frappe.log_error(title="st_automation onboarding", message=f"{label} step failed for {emp.name}: {e}")
+			warn = f"{label} step failed: {str(e)[:140]}"
+		if warn:
+			warnings.append(warn)
+		else:
+			frappe.db.commit()
+	return warnings
+
+
+def _contract_file_problem(applicant_id, file_url):
+	"""Why this file cannot be the signed contract of this candidate, or None when it can."""
+	if not file_url or not str(file_url).startswith(("/files/", "/private/files/")) or not str(file_url).lower().endswith(CONTRACT_EXT):
+		return "Please upload a PDF, Word document or image."
+	# Identical content is stored once, so several File rows can share one url: any row of this candidate's, or an unattached one, will do.
+	rows = frappe.get_all("File", filters={"file_url": file_url}, fields=["attached_to_doctype", "attached_to_name"])
+	if not any(not r.attached_to_name or (r.attached_to_doctype, r.attached_to_name) == ("Job Applicant", applicant_id) for r in rows):
+		return "That file does not exist or belongs to another record."
+	return None
+
+
+def _save_signed_contract(applicant_id, file_url):
+	if not frappe.db.has_column("Job Applicant", "signed_contract"):
+		ensure_custom_fields_exist()  # created by migrate; self-heal if it has not run yet
+	frappe.db.set_value("Job Applicant", applicant_id, "signed_contract", file_url)
+
+
+@frappe.whitelist()
+def attach_signed_contract(applicant_id, file_url):
+	"""Attach the signed contract (optional) once the candidate's offer is accepted."""
+	try:
+		frappe.only_for(ONBOARD_ROLES | {"Administrator"})
+		if not frappe.db.exists("Job Applicant", applicant_id):
+			return error_response("Candidate not found.")
+		if not _accepted_offer(applicant_id):
+			return error_response("The signed contract can be added once the candidate has accepted an offer.")
+		problem = _contract_file_problem(applicant_id, file_url)
+		if problem:
+			return error_response(problem)
+		_save_signed_contract(applicant_id, file_url)
+		frappe.db.commit()
+		return success_response({"signed_contract": file_url}, message="Signed contract saved.")
+	except frappe.PermissionError:
+		raise
+	except Exception as e:
+		return error_response("Error saving the signed contract", e)
+
+
+@frappe.whitelist()
+def accept_offer(offer_name, file_url=None):
+	"""The candidate accepted the offer. Marks it Accepted and, if HR has the signed contract, keeps it, in one step.
+	A bad file stops the whole thing, so an offer is never accepted with a contract that was silently dropped."""
+	try:
+		frappe.only_for(ONBOARD_ROLES | {"Administrator"})
+		if not frappe.db.exists("Job Offer", offer_name):
+			return error_response("Offer not found.")
+		offer = frappe.get_doc("Job Offer", offer_name)
+		applicant_id = offer.job_applicant
+		if offer.status == "Accepted":
+			return error_response("This offer is already accepted.")
+		if offer.status == "Rejected":
+			return error_response("This offer was declined, so it cannot be accepted.")
+		if offer.docstatus != 1:
+			return error_response("This offer is still a draft. Send it first.")
+		if not applicant_id or not frappe.db.exists("Job Applicant", applicant_id):
+			return error_response("The offer is not linked to a candidate.")
+		if file_url:
+			problem = _contract_file_problem(applicant_id, file_url)
+			if problem:
+				return error_response(problem)
+		offer.status = "Accepted"
+		offer.flags.ignore_permissions = True
+		offer.save(ignore_permissions=True)
+		if file_url:
+			_save_signed_contract(applicant_id, file_url)
+		frappe.db.commit()
+		msg = "Offer marked as accepted" + (" and the signed contract was saved." if file_url else ".")
+		return success_response({"offer_name": offer_name, "status": "Accepted", "signed_contract": file_url or None}, message=msg)
+	except frappe.PermissionError:
+		raise
+	except Exception as e:
+		frappe.db.rollback()
+		return error_response("Error accepting the offer", e)
+
+
+@frappe.whitelist()
+def remove_signed_contract(applicant_id):
+	try:
+		frappe.only_for(ONBOARD_ROLES | {"Administrator"})
+		if not frappe.db.exists("Job Applicant", applicant_id):
+			return error_response("Candidate not found.")
+		frappe.db.set_value("Job Applicant", applicant_id, "signed_contract", None)
+		frappe.db.commit()
+		return success_response(message="Signed contract removed.")
+	except frappe.PermissionError:
+		raise
+	except Exception as e:
+		return error_response("Error removing the signed contract", e)
+
+
+@frappe.whitelist()
+def onboard_candidate(applicant_id, assign_leaves=1, create_user=1, assign_department=1, leave_policy=None):
 	"""Converts a Job Applicant into an Employee record in ERPNext."""
 	roles = frappe.get_roles(frappe.session.user)
 	if frappe.session.user != "Administrator" and not set(roles) & {"System Manager", "HR Manager", "HR User", "Payroll Manager"}:
@@ -2513,6 +2742,11 @@ def onboard_candidate(applicant_id):
 				"already_existed": True
 			}, message=f"Candidate is already onboarded as Employee {existing}!")
 
+		# Hiring follows an accepted offer.
+		if not _accepted_offer(applicant_id):
+			return error_response("Onboarding is available once the candidate has accepted an offer (the Offer Accepted stage).")
+		flags = onboarding_flags(assign_leaves, create_user, assign_department, leave_policy)
+
 		# Create Employee
 		emp = frappe.new_doc("Employee")
 		candidate_name = (app_doc.applicant_name or "Employee").strip()
@@ -2527,6 +2761,8 @@ def onboard_candidate(applicant_id):
 		emp.date_of_joining = nowdate()
 
 		emp.designation = _resolve_designation(app_doc.job_title)
+		if flags["assign_department"]:
+			emp.department = _opening_department(app_doc.job_title)
 
 		emp.company = _get_default_company()
 		emp.job_applicant = applicant_id
@@ -2550,10 +2786,15 @@ def onboard_candidate(applicant_id):
 		app_doc.save(ignore_permissions=True)
 		frappe.db.commit()
 
+		warnings = _apply_onboarding_steps(emp, flags)
+		message = f"Successfully onboarded {app_doc.applicant_name} as Employee {emp.name} in ERPNext!"
+		if warnings:
+			message += " Note: " + " ".join(warnings)
 		return success_response({
 			"employee": emp.name,
-			"applicant_id": applicant_id
-		}, message=f"Successfully onboarded {app_doc.applicant_name} as Employee {emp.name} in ERPNext!")
+			"applicant_id": applicant_id,
+			"warnings": warnings,
+		}, message=message)
 	except Exception as e:
 		return error_response(f"Failed to onboard candidate: {str(e)}", e)
 

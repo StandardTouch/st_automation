@@ -161,6 +161,13 @@ def setup_custom_fields():
 				"no_copy": 1,
 			},
 			{
+				"fieldname": "signed_contract",
+				"label": "Signed Contract",
+				"fieldtype": "Attach",
+				"insert_after": "booked_slot_time",
+				"no_copy": 1,
+			},
+			{
 				"fieldname": "reconsidered_from",
 				"label": "Reconsidered From Application",
 				"fieldtype": "Data",
