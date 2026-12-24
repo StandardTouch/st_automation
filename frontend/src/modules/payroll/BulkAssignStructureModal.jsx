@@ -96,7 +96,7 @@ export function BulkAssignStructureModal({ isOpen, onClose, company, onSuccess, 
     <Modal isOpen={isOpen} onClose={onClose} title="Assign structure to multiple employees"
       subtitle={step === 1 ? 'Step 1 of 3: choose employees, structure and base salary' : 'Step 2 of 3: review before anything is saved'} maxWidth="max-w-3xl">
       {loading ? <p className="text-sm text-brand-grey">Loading…</p> : step === 1 ? (
-        <div className="space-y-4" data-testid="bulk-step-1">
+        <div className="space-y-4 text-gray-900 dark:text-slate-100" data-testid="bulk-step-1">
           {structures.length === 0 && (
             <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 space-y-2">
               <p className="font-semibold">No active, submitted salary structure exists yet. Create one first.</p>
@@ -161,7 +161,7 @@ export function BulkAssignStructureModal({ isOpen, onClose, company, onSuccess, 
           </div>
         </div>
       ) : (
-        <div className="space-y-4" data-testid="bulk-step-2">
+        <div className="space-y-4 text-gray-900 dark:text-slate-100" data-testid="bulk-step-2">
           {preview?.problems?.length > 0 ? (
             <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-sm text-rose-900 space-y-1">
               <p className="font-bold">Fix these before saving. Nothing has been created.</p>

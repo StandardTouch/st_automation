@@ -198,7 +198,7 @@ def get_payroll_eligibility(company, start_date, end_date):
 
 # ── Bulk salary structure assignment ──────────────────────────────────────────
 
-def _validate_bulk_assignments(rows, valid_structures, employee_company, already_assigned):
+def _validate_bulk_assignments(rows, valid_structures, employee_company, already_assigned, joining_dates=None):
 	"""Validate proposed assignments. Returns a list of {index, employee, errors}.
 
 	`valid_structures` is a set of usable structure names, `employee_company` maps
@@ -227,7 +227,10 @@ def _validate_bulk_assignments(rows, valid_structures, employee_company, already
 			errors.append("Effective date is required.")
 		else:
 			try:
-				getdate(row.get("from_date"))
+				frm = getdate(row.get("from_date"))
+				joined = (joining_dates or {}).get(emp)
+				if joined and frm < getdate(joined):
+					errors.append(f"Effective date cannot be before the joining date ({joined}).")
 			except Exception:
 				errors.append("Effective date is not a valid date.")
 		if errors:
@@ -276,12 +279,13 @@ def bulk_assign_salary_structure(assignments, company, dry_run=1, confirmed=0):
 			filters={"docstatus": 1, "is_active": "Yes", "company": company},
 			pluck="name",
 		))
-		emp_rows = frappe.get_all("Employee", filters={"status": "Active", "company": company}, fields=["name"])
+		emp_rows = frappe.get_all("Employee", filters={"status": "Active", "company": company}, fields=["name", "date_of_joining"])
+		joining = {e["name"]: e["date_of_joining"] for e in emp_rows if e.get("date_of_joining")}
 		employee_company = {e["name"]: company for e in emp_rows}
 		already = {r.employee for r in frappe.db.sql(
 			"SELECT DISTINCT employee FROM `tabSalary Structure Assignment` WHERE docstatus = 1", as_dict=True)}
 
-		problems = _validate_bulk_assignments(rows, valid_structures, employee_company, already)
+		problems = _validate_bulk_assignments(rows, valid_structures, employee_company, already, joining)
 		preview = [{
 			"employee": r.get("employee"), "salary_structure": r.get("salary_structure"),
 			"base": safe_float(r.get("base")), "from_date": r.get("from_date"),
@@ -421,6 +425,11 @@ def _ensure_bonus_component(name):
 		frappe.get_doc({"doctype": "Salary Component", "salary_component": name, "type": "Earning"}).insert(ignore_permissions=True)
 
 
+def _has_left(employee):
+	status, relieving = frappe.db.get_value("Employee", employee, ["status", "relieving_date"])
+	return status == "Left" or bool(relieving and getdate(relieving) < getdate(nowdate()))
+
+
 @frappe.whitelist()
 def quick_add_incentive(employee, amount, salary_component=None, payroll_date=None, notes=None,
                           is_recurring=0, from_date=None, to_date=None):
@@ -442,8 +451,7 @@ def quick_add_incentive(employee, amount, salary_component=None, payroll_date=No
 			return error_response("Incentive amount is unrealistically large. Please check the figure.")
 		if not frappe.db.exists("Employee", employee):
 			return error_response(f"Employee {employee} not found.")
-		_status, _relieving = frappe.db.get_value("Employee", employee, ["status", "relieving_date"])
-		if _status == "Left" or (_relieving and getdate(_relieving) < getdate(nowdate())):
+		if _has_left(employee):
 			return error_response("This employee has already left, so an incentive can't be added.")
 
 		recurring = bool(cint(is_recurring))
@@ -529,6 +537,8 @@ def bulk_add_incentives(incentives):
 				errors.append(f"Row {idx+1}: Missing employee or invalid amount.")
 			elif not frappe.db.exists("Employee", item.get("employee")):
 				errors.append(f"Row {idx+1}: Employee {item.get('employee')} not found.")
+			elif _has_left(item.get("employee")):
+				errors.append(f"Row {idx+1}: {item.get('employee')} has already left.")
 		if errors:
 			return error_response("No bonus entries were recorded. " + " | ".join(errors[:3]))
 

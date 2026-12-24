@@ -427,3 +427,16 @@ class TestAssignmentMustStartByPeriodStart(unittest.TestCase):
 		joiner = person(1, date_of_joining="2026-11-15")
 		self.assertEqual(names(classify([joiner], [ssa("E1", "2026-11-15")])[0]), ["E1"])
 		self.assertEqual(names(classify([joiner], [ssa("E1", "2026-11-20")])[1]), ["E1"])
+
+
+class TestBulkAssignJoiningDate(unittest.TestCase):
+	def run_it(self, frm, joined):
+		rows = [{"employee": "E1", "salary_structure": "Basic", "base": 100, "from_date": frm}]
+		return payroll._validate_bulk_assignments(rows, {"Basic"}, {"E1": "Acme"}, set(), {"E1": joined})
+
+	def test_date_before_joining_is_a_preview_problem(self):
+		p = self.run_it("2026-12-01", "2026-12-03")
+		self.assertIn("before the joining date", p[0]["errors"][0])
+
+	def test_date_on_or_after_joining_is_fine(self):
+		self.assertEqual(self.run_it("2026-12-03", "2026-12-03"), [])
