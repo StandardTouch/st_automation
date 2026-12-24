@@ -35,6 +35,13 @@ export function ApplicantDetailModal({
   const [decisionNotes, setDecisionNotes] = useState('');
   const [isDecisionOpen, setIsDecisionOpen] = useState(false);
   const [selectedDecision, setSelectedDecision] = useState(null);
+  // Notes typed for one candidate must never show up for the next one: clear the decision dialog
+  // whenever the candidate changes or the panel closes (not only after a successful submit).
+  useEffect(() => {
+    setDecisionNotes('');
+    setIsDecisionOpen(false);
+    setSelectedDecision(null);
+  }, [applicant?.name, isOpen]);
 
   // 3-Round Interview State. `initialSchedulingOpen` lets the Kanban card's
   // "Schedule Interview" button (Replied column) jump straight into the
@@ -55,6 +62,7 @@ export function ApplicantDetailModal({
   useEffect(() => {
     setSelectedInterviewers([]);
     setInterviewTime('');
+    setInterviewEmailPreview((prev) => ({ ...prev, notes: '' })); // agenda typed for one candidate stays with that candidate
   }, [applicant?.name]);
 
   const [showResumePreview, setShowResumePreview] = useState(false);
@@ -265,6 +273,7 @@ export function ApplicantDetailModal({
 
   const handleTriggerDecision = (type) => {
     decisionSentRef.current = false;
+    setDecisionNotes('');
     setSelectedDecision(type);
     setIsDecisionOpen(true);
     if (type === 'Reject') {
@@ -362,6 +371,9 @@ export function ApplicantDetailModal({
       });
       addToast(res.message || 'Interview scheduled and calendar invites sent!', 'success');
       setIsSchedulingOpen(false);
+      setInterviewEmailPreview((prev) => ({ ...prev, notes: '' }));
+      setSelectedInterviewers([]);
+      setInterviewTime('');
       loadInterviews();
       loadEmails();
       onRefresh && onRefresh();
@@ -1155,7 +1167,7 @@ export function ApplicantDetailModal({
             )}
 
             <div className="flex items-center justify-end gap-3 pt-2">
-              <Button variant="ghost" onClick={() => setIsDecisionOpen(false)}>
+              <Button variant="ghost" onClick={() => { setIsDecisionOpen(false); setDecisionNotes(''); }}>
                 Cancel
               </Button>
               <Button
