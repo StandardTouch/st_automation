@@ -163,9 +163,14 @@ export function ApplicantDetailModal({
   // Emails already sent to this candidate (shown so HR can see what went out).
   const [sentEmails, setSentEmails] = useState([]);
   const [expandedEmail, setExpandedEmail] = useState(null);
+  const emailsForRef = useRef(null);
   const loadEmails = async () => {
+    const forName = applicant.name;
+    emailsForRef.current = forName;
     try {
-      const res = await recruitmentApi.getApplicantEmails(applicant.name);
+      const res = await recruitmentApi.getApplicantEmails(forName);
+      // A slow answer for the previous candidate must not show on the current one.
+      if (emailsForRef.current !== forName) return;
       setSentEmails(res.data || []);
     } catch (err) {
       console.error('Failed to load emails', err);
@@ -539,18 +544,16 @@ export function ApplicantDetailModal({
 
         {!readOnly && <NotesTimeline entries={stageNotes} />}
 
-        {/* Emails sent to candidate & Communications */}
-        {!readOnly && (
+        {/* Emails sent to candidate & Communications: only when there is something to show. */}
+        {!readOnly && sentEmails.length > 0 && (
         <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl p-5 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-gray-900 dark:text-slate-50 flex items-center gap-2">
               <Mail className="h-4 w-4 text-brand-red" />
               <span>Emails Sent &amp; Communications</span>
-              {sentEmails.length > 0 && (
-                <span className="text-xs font-bold text-brand-grey bg-gray-100 dark:bg-slate-700 px-2 py-0.5 rounded-full">
-                  {sentEmails.length}
-                </span>
-              )}
+              <span className="text-xs font-bold text-brand-grey bg-gray-100 dark:bg-slate-700 px-2 py-0.5 rounded-full">
+                {sentEmails.length}
+              </span>
             </h3>
             <button
               type="button"
@@ -563,8 +566,7 @@ export function ApplicantDetailModal({
             </button>
           </div>
 
-          {sentEmails.length > 0 ? (
-            <div className="space-y-2.5">
+          <div className="space-y-2.5">
               {sentEmails.map((em) => (
                 <div key={em.name} className="rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50/80 dark:bg-slate-900/60 p-3.5 space-y-2">
                   <div className="flex items-start justify-between gap-3">
@@ -603,13 +605,6 @@ export function ApplicantDetailModal({
                 </div>
               ))}
             </div>
-          ) : (
-            <div className="py-4 text-center border border-dashed border-gray-200 dark:border-slate-700 rounded-xl bg-gray-50/50 dark:bg-slate-900/30">
-              <p className="text-xs text-gray-400 dark:text-slate-500">
-                No emails sent yet for this candidate. Sent emails (offer letters, interview invites, rejection letters) will appear here for preview.
-              </p>
-            </div>
-          )}
         </div>
         )}
 
