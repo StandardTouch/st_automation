@@ -1,6 +1,6 @@
 import frappe
 from frappe import _
-from frappe.utils import today, add_days, getdate
+from frappe.utils import today, add_days, getdate, cint
 from frappe.rate_limiter import rate_limit
 
 VALID_FEEDBACK_TYPES = (
@@ -248,3 +248,45 @@ def update_feedback_status(feedback_id, status):
 	frappe.db.commit()
 
 	return {"status": "success", "message": f"Status updated to {status}"}
+
+
+@frappe.whitelist()
+def get_all_feedback(company=None, status=None, feedback_type=None, search=None, page=1, page_size=25):
+	"""Every Staff Feedback record, newest first, for HR (the "feedback" module is HR-only in the guard).
+
+	Anonymous submissions never reveal who sent them: employee, department and user are blanked
+	server-side, so the UI cannot leak them.
+	"""
+	page = max(cint(page), 1)
+	page_size = min(max(cint(page_size), 1), 100)
+	filters = {}
+	if company:
+		filters["company"] = company
+	if status and status != "All":
+		filters["status"] = status
+	if feedback_type and feedback_type != "All":
+		filters["feedback_type"] = feedback_type
+
+	or_filters = None
+	if search and search.strip():
+		like = f"%{search.strip()}%"
+		or_filters = [["title", "like", like], ["feedback", "like", like], ["employee_name", "like", like]]
+
+	rows = frappe.get_all(
+		"Staff Feedback",
+		filters=filters,
+		or_filters=or_filters,
+		fields=["name", "title", "feedback_type", "rating", "status", "date", "feedback", "is_anonymous",
+				"employee_name", "department", "company", "attachment", "creation"],
+		order_by="date desc, creation desc",
+		start=(page - 1) * page_size,
+		page_length=page_size,
+	)
+	total = len(frappe.get_all("Staff Feedback", filters=filters, or_filters=or_filters, pluck="name"))
+	counts = {r.status or "Open": r.n for r in frappe.db.sql(
+		"select status, count(*) as n from `tabStaff Feedback` group by status", as_dict=True)}
+	for r in rows:
+		if r.is_anonymous:
+			r.employee_name = None
+			r.department = None
+	return {"items": rows, "total": total, "page": page, "page_size": page_size, "status_counts": counts}

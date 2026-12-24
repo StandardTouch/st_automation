@@ -323,7 +323,7 @@ export function AppContent() {
   const VALID_TABS = [
     'recruitment-pipeline', 'job-openings', 'my-interviews', 'offer-letters',
     'onboarding-pipeline', 'exit-pipeline', 'payroll-command', 'run-payroll',
-    ...(FEATURES.loans ? ['loans'] : []), 'salary-structures', 'salary-slips', 'staff-feedback', 'my-feedback', 'feedback-analytics',
+    ...(FEATURES.loans ? ['loans'] : []), 'salary-structures', 'salary-slips', 'staff-feedback', 'my-feedback', 'all-feedback', 'feedback-analytics',
     'templates', 'diagnostics',
   ];
   const hashTab = () => {
@@ -900,7 +900,7 @@ export function AppContent() {
           )}
 
           {/* Feedback Module */}
-          {(activeTab === 'staff-feedback' || activeTab === 'my-feedback' || activeTab === 'feedback-analytics') && (
+          {(activeTab === 'staff-feedback' || activeTab === 'my-feedback' || activeTab === 'all-feedback' || activeTab === 'feedback-analytics') && (
             <FeedbackPortal
               viewMode={activeTab}
               selectedCompany={selectedCompany}

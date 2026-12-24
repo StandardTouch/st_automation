@@ -21,6 +21,10 @@ export const feedbackApi = {
     return callApi('st_automation.api.feedback.get_feedback_overview', { company, days }, 'GET');
   },
 
+  getAllFeedback: async ({ company, status, feedback_type, search, page = 1, page_size = 25 } = {}) => {
+    return callApi('st_automation.api.feedback.get_all_feedback', { company, status, feedback_type, search, page, page_size }, 'GET');
+  },
+
   updateFeedbackStatus: async (feedbackId, status) => {
     return callApi('st_automation.api.feedback.update_feedback_status', {
       feedback_id: feedbackId,

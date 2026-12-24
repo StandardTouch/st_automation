@@ -3,7 +3,7 @@ import {
   Users, Briefcase, CalendarCheck, 
   DollarSign, PlayCircle, Gift, CreditCard, 
   FileText, FileSignature, Banknote, LayoutTemplate, Activity, ExternalLink, Users2,
-  UserPlus, UserMinus, MessageSquare, BarChart3, Heart, Layers,
+  UserPlus, UserMinus, MessageSquare, BarChart3, Heart, Layers, Inbox,
   LogOut, Monitor, ChevronUp
 } from 'lucide-react';
 import { getCsrfToken } from '../../api/client';
@@ -51,6 +51,7 @@ export function buildNavSections(userProfile) {
       items: [
         { id: 'staff-feedback', label: 'Share Feedback', icon: MessageSquare, visible: true },
         { id: 'my-feedback', label: 'My Feedback', icon: Heart, visible: true },
+        { id: 'all-feedback', label: 'All Feedbacks', icon: Inbox, visible: isHR },
         { id: 'feedback-analytics', label: 'Feedback Analytics', icon: BarChart3, visible: isHR },
       ]
     },

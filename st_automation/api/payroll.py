@@ -52,10 +52,21 @@ def _classify_payroll_employees(employees, assignments, structures, start_date, 
 	                     assignment effective on or before the period end wins.
 	"""
 	start, end = getdate(start_date), getdate(end_date)
+	# HRMS looks up the structure on the slip's START date (the period start, or the joining date for a
+	# mid-period joiner), not the period end. An assignment that begins later in the period would pass an
+	# end-date check and then fail slip creation with "Please assign Salary Structure ... applicable from
+	# or before <start>". So eligibility uses the same date.
+	later_by_emp = {}
 	by_emp = {}
+	joined = {e["name"]: getdate(e["date_of_joining"]) for e in employees if e.get("date_of_joining")}
 	for a in assignments or []:
-		if a.get("from_date") and getdate(a["from_date"]) <= end:
+		if not a.get("from_date"):
+			continue
+		slip_start = max(start, joined[a["employee"]]) if a["employee"] in joined else start
+		if getdate(a["from_date"]) <= slip_start:
 			by_emp.setdefault(a["employee"], []).append(a)
+		elif getdate(a["from_date"]) <= end:
+			later_by_emp.setdefault(a["employee"], []).append(a)
 
 	eligible, excluded, not_applicable = [], [], []
 	for e in employees:
@@ -71,7 +82,12 @@ def _classify_payroll_employees(employees, assignments, structures, start_date, 
 			continue
 		rows = by_emp.get(e["name"], [])
 		if not rows:
-			excluded.append({**base, "reason": f"No salary structure assignment effective by {end}"})
+			later = later_by_emp.get(e["name"])
+			if later:
+				first = min(getdate(r["from_date"]) for r in later)
+				excluded.append({**base, "reason": f"Salary structure only starts on {first}, after the period start. Backdate the assignment to {max(start, joined.get(e['name'], start))} or earlier to include this employee."})
+			else:
+				excluded.append({**base, "reason": f"No salary structure assignment effective by {start}"})
 			continue
 		latest = sorted(rows, key=lambda r: (getdate(r["from_date"]), r.get("name") or ""))[-1]
 		st = (structures or {}).get(latest["salary_structure"])
@@ -426,6 +442,9 @@ def quick_add_incentive(employee, amount, salary_component=None, payroll_date=No
 			return error_response("Incentive amount is unrealistically large. Please check the figure.")
 		if not frappe.db.exists("Employee", employee):
 			return error_response(f"Employee {employee} not found.")
+		_status, _relieving = frappe.db.get_value("Employee", employee, ["status", "relieving_date"])
+		if _status == "Left" or (_relieving and getdate(_relieving) < getdate(nowdate())):
+			return error_response("This employee has already left, so an incentive can't be added.")
 
 		recurring = bool(cint(is_recurring))
 		if recurring and not from_date:
@@ -1125,7 +1144,7 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 			payroll_entry.reload()
 			payroll_entry.delete(ignore_permissions=True)
 			frappe.db.commit()
-			return error_response(f"No salary slips could be created ({len(failed_slips)} failed). First error: {failed_slips[0]['error']}")
+			return error_response(f"No salary slips could be created ({len(failed_slips)} failed). First error: {frappe.utils.strip_html_tags(str(failed_slips[0]['error']))}")
 		if failed_slips:
 			msg += f" WARNING: {len(failed_slips)} employee(s) failed and have no slip: " + ", ".join(f["employee"] for f in failed_slips[:5])
 
@@ -1670,9 +1689,11 @@ def get_active_employees(company=None):
 	if company:
 		filters["company"] = company
 		
+	# Status can still read Active after a relieving date was set; anyone already relieved must not be offered.
 	employees = frappe.get_all(
 		"Employee", 
 		filters=filters,
+		or_filters=[["relieving_date", "is", "not set"], ["relieving_date", ">=", nowdate()]],
 		fields=["name", "employee_name"],
 		order_by="employee_name asc"
 	)

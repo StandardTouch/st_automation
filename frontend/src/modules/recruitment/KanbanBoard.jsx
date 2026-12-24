@@ -200,7 +200,7 @@ export function KanbanBoard({
           return (
             <div
               key={col.id}
-              className={`flex flex-col min-w-[240px] w-[82%] shrink-0 sm:w-auto sm:min-w-[216px] sm:flex-1 sm:basis-[216px] sm:shrink ${currentColumns.length === 1 ? 'sm:max-w-md' : ''} bg-white dark:bg-slate-800/60 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3 snap-start`}
+              className={`flex flex-col min-w-[260px] w-[85%] shrink-0 sm:w-[300px] sm:min-w-[300px] ${currentColumns.length === 1 ? 'sm:w-full sm:max-w-md' : ''} bg-white dark:bg-slate-800/60 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3 snap-start`}
             >
               {/* Column Header */}
               <div className="flex items-center justify-between px-2 py-2 mb-3 border-b border-gray-200 dark:border-slate-700">
