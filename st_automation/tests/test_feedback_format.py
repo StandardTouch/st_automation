@@ -62,7 +62,7 @@ class TestCleanScorecard(unittest.TestCase):
 		self.assertEqual(r._clean_scorecard('{"tech_rating": 5}'), {"tech_rating": 5})
 
 	def test_invalid_values_rejected(self):
-		for bad in ({"tech_rating": 6}, {"comm_rating": -1}, {"tech_rating": "abc"}, {"comm_rating": 2.5 if False else "x"}):
+		for bad in ({"tech_rating": 6}, {"comm_rating": -1}, {"tech_rating": "abc"}, {"comm_rating": "x"}, {"tech_rating": 2.5}, {"tech_rating": True}, {"tech_rating": "2.5"}):
 			with self.assertRaises(ValueError):
 				r._clean_scorecard(bad)
 		with self.assertRaises(ValueError):

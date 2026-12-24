@@ -1275,6 +1275,8 @@ def _clean_scorecard(scorecard):
 		if raw in (None, "", 0, "0"):
 			continue
 		try:
+			if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+				raise ValueError
 			val = int(raw)
 		except (TypeError, ValueError):
 			raise ValueError("Technical and communication ratings must be whole numbers from 1 to 5.")
