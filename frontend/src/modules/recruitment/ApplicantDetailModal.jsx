@@ -10,11 +10,24 @@ import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { formatDate, formatDateTime, callApi, uploadFile } from '../../api/client';
 import { formatRatingSummary } from './KanbanBoard';
+import { FeedbackCard, InterviewAgenda } from './FeedbackDetail';
+import { NotesTimeline } from './NotesTimeline';
 import { recruitmentApi } from '../../api/recruitmentApi';
 import { useToast } from '../../components/common/Toast';
 import EmployeeSelect from '../../components/EmployeeSelect';
 import { DateInput } from '../../components/common/DateInput';
 import { confirmAction } from '../../components/common/ConfirmDialog';
+import { OnboardDialog } from './OnboardDialog';
+import { AcceptOfferDialog } from './AcceptOfferDialog';
+
+// "24 Dec" (with the year when it is not this year). Server times look like "2026-12-24 13:02:38.006213".
+export function shortStageDate(value) {
+  if (!value) return '';
+  const d = new Date(String(value).slice(0, 19).replace(' ', 'T'));
+  if (Number.isNaN(d.getTime())) return '';
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) });
+}
 
 export function ApplicantDetailModal({
   reloadKey,
@@ -23,6 +36,7 @@ export function ApplicantDetailModal({
   applicant,
   onShortlist,
   onDecision,
+  jobOpenings = [],
   onRefresh,
   onResumeAttached,
   isActionLoading,
@@ -34,6 +48,18 @@ export function ApplicantDetailModal({
   const [decisionNotes, setDecisionNotes] = useState('');
   const [isDecisionOpen, setIsDecisionOpen] = useState(false);
   const [selectedDecision, setSelectedDecision] = useState(null);
+  // Reconsidering a benched candidate: 'same' = back to where they were benched from, 'new' = a copy starts in Applied.
+  const [reconsiderMode, setReconsiderMode] = useState('same');
+  const [reconsiderOpening, setReconsiderOpening] = useState('');
+  // Notes typed for one candidate must never show up for the next one: clear the decision dialog
+  // whenever the candidate changes or the panel closes (not only after a successful submit).
+  useEffect(() => {
+    setDecisionNotes('');
+    setIsDecisionOpen(false);
+    setSelectedDecision(null);
+    setReconsiderMode('same');
+    setReconsiderOpening('');
+  }, [applicant?.name, isOpen]);
 
   // 3-Round Interview State. `initialSchedulingOpen` lets the Kanban card's
   // "Schedule Interview" button (Replied column) jump straight into the
@@ -54,6 +80,7 @@ export function ApplicantDetailModal({
   useEffect(() => {
     setSelectedInterviewers([]);
     setInterviewTime('');
+    setInterviewEmailPreview((prev) => ({ ...prev, notes: '' })); // agenda typed for one candidate stays with that candidate
   }, [applicant?.name]);
 
   const [showResumePreview, setShowResumePreview] = useState(false);
@@ -147,9 +174,14 @@ export function ApplicantDetailModal({
   // Emails already sent to this candidate (shown so HR can see what went out).
   const [sentEmails, setSentEmails] = useState([]);
   const [expandedEmail, setExpandedEmail] = useState(null);
+  const emailsForRef = useRef(null);
   const loadEmails = async () => {
+    const forName = applicant.name;
+    emailsForRef.current = forName;
     try {
-      const res = await recruitmentApi.getApplicantEmails(applicant.name);
+      const res = await recruitmentApi.getApplicantEmails(forName);
+      // A slow answer for the previous candidate must not show on the current one.
+      if (emailsForRef.current !== forName) return;
       setSentEmails(res.data || []);
     } catch (err) {
       console.error('Failed to load emails', err);
@@ -161,6 +193,18 @@ export function ApplicantDetailModal({
       setExpandedEmail(null);
       loadEmails();
     }
+  }, [isOpen, applicant?.name, applicant?.stage]);
+
+  // Notes and decisions HR typed in the shortlist / select / bench / reject dialogs, by stage.
+  const [stageNotes, setStageNotes] = useState([]);
+  useEffect(() => {
+    setStageNotes([]);
+    if (!isOpen || !applicant?.name || applicant.read_only) return undefined;
+    let cancelled = false;
+    recruitmentApi.getApplicantNotes(applicant.name)
+      .then((res) => { if (!cancelled) setStageNotes(res.data || []); })
+      .catch((err) => console.error('Failed to load notes', err));
+    return () => { cancelled = true; };
   }, [isOpen, applicant?.name, applicant?.stage]);
 
   // Editable rejection email (subject + body), loaded when Reject is chosen.
@@ -183,7 +227,7 @@ export function ApplicantDetailModal({
     setResumeError('');
     setIsUploadingResume(true);
     try {
-      const uploaded = await uploadFile(file, { isPrivate: true, doctype: 'Job Applicant', docname: applicant.name });
+      const uploaded = await uploadFile(file, { isPrivate: false, doctype: 'Job Applicant', docname: applicant.name });
       const res = await recruitmentApi.attachResume(applicant.name, uploaded.file_url);
       addToast(res.message || 'Resume attached.', 'success');
       // Parent refetches the applicant so the new resume renders from props.
@@ -224,12 +268,31 @@ export function ApplicantDetailModal({
 
   const [isOfferLetterOpen, setIsOfferLetterOpen] = useState(false);
   const offerFileInputRef = useRef(null);
+  const schedulingRef = useRef(false); // blocks a double click from scheduling the round twice
+  const decisionSentRef = useRef(false); // blocks a double click from sending the same decision twice
+  const sendingOfferRef = useRef(false); // blocks a double click from sending the offer twice
   const [offerEmail, setOfferEmail] = useState({ subject: '', body: '' });
   const [useExistingAttachment, setUseExistingAttachment] = useState(false);
+  // The offer letter already attached to this candidate's Job Offer (never the resume).
+  const [offerFileOnRecord, setOfferFileOnRecord] = useState(null);
+
+  useEffect(() => {
+    if (!isOfferLetterOpen || !applicant) return undefined;
+    let cancelled = false;
+    setOfferFileOnRecord(null);
+    callApi('st_automation.api.recruitment.get_applicant_details', { applicant_id: applicant.name }, 'GET')
+      .then((res) => {
+        if (cancelled) return;
+        const file = res.data?.offer_letter_file || null;
+        setOfferFileOnRecord(file);
+        setUseExistingAttachment(Boolean(file));
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isOfferLetterOpen, applicant?.name]);
 
   useEffect(() => {
     if (isOfferLetterOpen && applicant) {
-      setUseExistingAttachment(Boolean(applicant.resume_attachment));
       const role = applicant.job_opening_title || applicant.job_title || 'this role';
       setOfferEmail({
         subject: `Offer of Employment — ${role} at Standard Touch`,
@@ -239,11 +302,87 @@ export function ApplicantDetailModal({
   }, [isOfferLetterOpen, applicant]);
   const [offerLetterFile, setOfferLetterFile] = useState(null);
   const [isSendingOffer, setIsSendingOffer] = useState(false);
-  const [isOnboarding, setIsOnboarding] = useState(false);
+  const [isOnboardOpen, setIsOnboardOpen] = useState(false);
+  const [isAcceptOpen, setIsAcceptOpen] = useState(false);
+  // Board cards do not carry the dates; the profile loads them. Keyed by candidate so a stale answer never shows on the next one.
+  const [fetchedDates, setFetchedDates] = useState({ name: null, dates: null });
+  useEffect(() => {
+    if (!isOpen || !applicant?.name || applicant.read_only || applicant.stage_dates) return undefined;
+    let cancelled = false;
+    callApi('st_automation.api.recruitment.get_applicant_details', { applicant_id: applicant.name }, 'GET')
+      .then((res) => { if (!cancelled) setFetchedDates({ name: applicant.name, dates: res.data?.stage_dates || null }); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isOpen, applicant?.name, applicant?.pipeline_stage, applicant?.read_only, applicant?.stage_dates]);
+  const [isUploadingContract, setIsUploadingContract] = useState(false);
+  const [contractError, setContractError] = useState('');
 
   if (!applicant) return null;
 
+  const handleContractUpload = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file || isUploadingContract) return;
+    if (!/\.(pdf|doc|docx|png|jpe?g)$/i.test(file.name)) { setContractError('Use a PDF, Word document or image.'); return; }
+    if (file.size > 10 * 1024 * 1024) { setContractError('The file must be 10MB or smaller.'); return; }
+    setContractError('');
+    setIsUploadingContract(true);
+    try {
+      const uploaded = await uploadFile(file, { isPrivate: true, doctype: 'Job Applicant', docname: applicant.name });
+      const res = await recruitmentApi.attachSignedContract(applicant.name, uploaded.file_url);
+      addToast(res.message || 'Signed contract saved.', 'success');
+      onResumeAttached && onResumeAttached(applicant.name);
+      onRefresh && onRefresh();
+    } catch (err) {
+      setContractError(err.message || 'Failed to upload the signed contract');
+    } finally {
+      setIsUploadingContract(false);
+    }
+  };
+
+  const handleRemoveContract = async () => {
+    if (!(await confirmAction({ title: 'Remove signed contract?', message: 'The file is detached from this candidate.', confirmLabel: 'Remove', tone: 'danger' }))) return;
+    try {
+      const res = await recruitmentApi.removeSignedContract(applicant.name);
+      addToast(res.message || 'Signed contract removed.', 'success');
+      onResumeAttached && onResumeAttached(applicant.name);
+      onRefresh && onRefresh();
+    } catch (err) {
+      setContractError(err.message || 'Failed to remove the signed contract');
+    }
+  };
+
+  // The candidate said yes (by email or in person). Optionally keeps the signed contract in the same step.
+  const handleAcceptOffer = async (file) => {
+    let fileUrl;
+    if (file) {
+      const uploaded = await uploadFile(file, { isPrivate: true, doctype: 'Job Applicant', docname: applicant.name });
+      fileUrl = uploaded.file_url;
+    }
+    const res = await recruitmentApi.acceptOffer(applicant.offer.name, fileUrl);
+    addToast(res.message || 'Offer marked as accepted.', 'success');
+    setIsAcceptOpen(false);
+    onResumeAttached && onResumeAttached(applicant.name);
+    onRefresh && onRefresh();
+  };
+
+  const handleOnboard = async (options) => {
+    try {
+      const res = await recruitmentApi.onboardCandidate(applicant.name, options);
+      addToast(res.message || 'Successfully onboarded as Employee!', res.data?.warnings?.length ? 'warning' : 'success');
+      setIsOnboardOpen(false);
+      onRefresh && onRefresh();
+      onClose();
+    } catch (err) {
+      addToast(err.message || 'Failed to onboard candidate', 'error');
+    }
+  };
+
   const handleTriggerDecision = (type) => {
+    decisionSentRef.current = false;
+    setDecisionNotes('');
+    setReconsiderMode('same');
+    setReconsiderOpening('');
     setSelectedDecision(type);
     setIsDecisionOpen(true);
     if (type === 'Reject') {
@@ -257,16 +396,23 @@ export function ApplicantDetailModal({
   };
 
   const confirmDecision = () => {
-    if (selectedDecision) {
+    if (selectedDecision && !decisionSentRef.current) {
       if (selectedDecision === 'Reject' && sendRejectEmail && (!rejectEmail.subject.trim() || !rejectEmail.body.trim())) {
         addToast('Rejection email subject and message cannot be empty.', 'error');
         return;
       }
       const isReject = selectedDecision === 'Reject';
+      const isReconsider = selectedDecision === 'Reconsider';
+      if (isReconsider && reconsiderMode === 'new' && !reconsiderOpening) {
+        addToast('Please choose the job opening for the new application.', 'error');
+        return;
+      }
+      decisionSentRef.current = true;
       onDecision(
-        applicant.name, selectedDecision, decisionNotes,
+        applicant.name, isReconsider && reconsiderMode === 'new' ? 'ReconsiderNew' : selectedDecision, decisionNotes,
         isReject && sendRejectEmail ? rejectEmail.subject : undefined,
         isReject && sendRejectEmail ? rejectEmail.body : undefined,
+        isReconsider && reconsiderMode === 'new' ? reconsiderOpening : undefined,
       );
       setIsDecisionOpen(false);
       setDecisionNotes('');
@@ -274,11 +420,14 @@ export function ApplicantDetailModal({
   };
 
   const handleSendOfferLetter = async () => {
+    // State updates are async: a fast double click would otherwise send the offer twice.
+    if (sendingOfferRef.current) return;
+    sendingOfferRef.current = true;
     setIsSendingOffer(true);
     try {
       let fileUrlToSend = null;
-      if (useExistingAttachment && applicant.resume_attachment) {
-        fileUrlToSend = applicant.resume_attachment;
+      if (useExistingAttachment && offerFileOnRecord) {
+        fileUrlToSend = offerFileOnRecord.file_url;
       } else if (offerLetterFile) {
         // Upload file privately without linking to Job Applicant doctype,
         // so it never overwrites Job Applicant.resume_attachment!
@@ -288,6 +437,7 @@ export function ApplicantDetailModal({
         fileUrlToSend = uploaded.file_url;
       } else {
         addToast('Please select or upload an offer letter file.', 'error');
+        sendingOfferRef.current = false;
         setIsSendingOffer(false);
         return;
       }
@@ -307,6 +457,7 @@ export function ApplicantDetailModal({
     } catch (err) {
       addToast(err.message || 'Failed to send offer letter', 'error');
     } finally {
+      sendingOfferRef.current = false;
       setIsSendingOffer(false);
     }
   };
@@ -321,6 +472,8 @@ export function ApplicantDetailModal({
       return;
     }
     
+    if (schedulingRef.current) return;
+    schedulingRef.current = true;
     setIsScheduling(true);
     try {
       const res = await callApi('st_automation.api.recruitment.schedule_interview_round', {
@@ -333,12 +486,16 @@ export function ApplicantDetailModal({
       });
       addToast(res.message || 'Interview scheduled and calendar invites sent!', 'success');
       setIsSchedulingOpen(false);
+      setInterviewEmailPreview((prev) => ({ ...prev, notes: '' }));
+      setSelectedInterviewers([]);
+      setInterviewTime('');
       loadInterviews();
       loadEmails();
       onRefresh && onRefresh();
     } catch (err) {
       addToast(err.message || 'Failed to schedule interview', 'error');
     } finally {
+      schedulingRef.current = false;
       setIsScheduling(false);
     }
   };
@@ -364,10 +521,13 @@ export function ApplicantDetailModal({
             { id: 'interview_completed', label: 'Reviewed' },
             { id: 'selected', label: 'Selected' },
             { id: 'offer_sent', label: 'Offer Sent' },
+            { id: 'offer_accepted', label: 'Accepted' },
             { id: 'hired', label: 'Hired' },
           ];
           const stage = applicant.pipeline_stage || (applicant.stage === 'Accepted' ? 'selected' : applicant.stage === 'Replied' ? 'shortlisted' : 'applied');
           const isArchived = stage === 'rejected' || stage === 'bench';
+          const dates = applicant.stage_dates || (fetchedDates.name === applicant.name ? fetchedDates.dates : null);
+          const stepDate = (id) => shortStageDate(dates?.[id]);
           const activeIdx = STEPS.findIndex((s) => s.id === stage);
           return (
             <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl p-4 shadow-sm">
@@ -408,6 +568,11 @@ export function ApplicantDetailModal({
                         >
                           {step.label}
                         </span>
+                        {(done || current) && stepDate(step.id) && (
+                          <span data-testid={`step-date-${step.id}`} className="mt-0.5 text-[10px] leading-tight text-gray-500 dark:text-slate-400">
+                            {stepDate(step.id)}
+                          </span>
+                        )}
                       </div>
                       {idx < STEPS.length - 1 && (
                         <div
@@ -453,32 +618,33 @@ export function ApplicantDetailModal({
             </div>
             <div className="min-w-0">
               <span className="text-label font-semibold text-gray-500 dark:text-slate-400 block">Current Stage</span>
-              <Badge variant="primary">{({ applied: 'Applied', shortlisted: 'Shortlisted', interview_scheduled: 'Interview Scheduled', interview_completed: 'Interview Completed', selected: 'Selected', offer_sent: 'Offer Sent', hired: 'Hired', bench: 'Talent Pool / Bench', rejected: 'Rejected' })[applicant.pipeline_stage] || ({ Open: 'Applied', Replied: 'Shortlisted' })[applicant.stage || applicant.status] || applicant.stage || applicant.status}</Badge>
+              <Badge variant="primary">{({ applied: 'Applied', shortlisted: 'Shortlisted', interview_scheduled: 'Interview Scheduled', interview_completed: 'Interview Completed', selected: 'Selected', offer_sent: 'Offer Sent', offer_accepted: 'Offer Accepted', hired: 'Hired', bench: 'Talent Pool / Bench', rejected: 'Rejected' })[applicant.pipeline_stage] || ({ Open: 'Applied', Replied: 'Shortlisted' })[applicant.stage || applicant.status] || applicant.stage || applicant.status}</Badge>
             </div>
           </div>
           )}
         </div>
 
         {/* Rejection reason */}
-        {!readOnly && applicant.stage === 'Rejected' && (
+        {/* The Notes & Decisions card already shows the reason when it is there; keep this as the fallback. */}
+        {!readOnly && applicant.stage === 'Rejected' && !stageNotes.some((n) => n.stage === 'Rejected') && (
           <div className="bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-2xl p-4">
             <span className="text-caption font-bold text-rose-700 dark:text-rose-300 block mb-1">Reason for rejection</span>
             <p className="text-sm text-gray-900 dark:text-slate-50 whitespace-pre-wrap">{applicant.rejection_reason || 'No reason was recorded.'}</p>
           </div>
         )}
 
-        {/* Emails sent to candidate & Communications */}
-        {!readOnly && (
+        {!readOnly && <NotesTimeline entries={stageNotes} />}
+
+        {/* Emails sent to candidate & Communications: only when there is something to show. */}
+        {!readOnly && sentEmails.length > 0 && (
         <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl p-5 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-gray-900 dark:text-slate-50 flex items-center gap-2">
               <Mail className="h-4 w-4 text-brand-red" />
               <span>Emails Sent &amp; Communications</span>
-              {sentEmails.length > 0 && (
-                <span className="text-xs font-bold text-brand-grey bg-gray-100 dark:bg-slate-700 px-2 py-0.5 rounded-full">
-                  {sentEmails.length}
-                </span>
-              )}
+              <span className="text-xs font-bold text-brand-grey bg-gray-100 dark:bg-slate-700 px-2 py-0.5 rounded-full">
+                {sentEmails.length}
+              </span>
             </h3>
             <button
               type="button"
@@ -491,8 +657,7 @@ export function ApplicantDetailModal({
             </button>
           </div>
 
-          {sentEmails.length > 0 ? (
-            <div className="space-y-2.5">
+          <div className="space-y-2.5">
               {sentEmails.map((em) => (
                 <div key={em.name} className="rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50/80 dark:bg-slate-900/60 p-3.5 space-y-2">
                   <div className="flex items-start justify-between gap-3">
@@ -514,22 +679,23 @@ export function ApplicantDetailModal({
                   {expandedEmail === em.name && (
                     <div className="mt-2.5 pt-3 border-t border-gray-200 dark:border-slate-700">
                       <div className="text-xs text-gray-500 dark:text-slate-400 mb-1.5 font-semibold">Email Content Preview:</div>
-                      <div
-                        className="text-sm text-gray-800 dark:text-slate-100 bg-white dark:bg-slate-800 rounded-xl p-3.5 border border-gray-200 dark:border-slate-700 overflow-x-auto shadow-inner"
-                        dangerouslySetInnerHTML={{ __html: em.content }}
+                      {/* Sandboxed (no scripts): the body is HTML written by HR or a template. */}
+                      <iframe
+                        title={`Email: ${em.subject}`}
+                        sandbox=""
+                        srcDoc={em.content}
+                        className="w-full h-72 bg-white rounded-xl border border-gray-200 dark:border-slate-700"
                       />
+                      {em.attachments?.length > 0 && (
+                        <div className="mt-2 text-xs text-gray-600 dark:text-slate-300">
+                          Attachments: {em.attachments.join(', ')}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               ))}
             </div>
-          ) : (
-            <div className="py-4 text-center border border-dashed border-gray-200 dark:border-slate-700 rounded-xl bg-gray-50/50 dark:bg-slate-900/30">
-              <p className="text-xs text-gray-400 dark:text-slate-500">
-                No emails sent yet for this candidate. Sent emails (offer letters, interview invites, rejection letters) will appear here for preview.
-              </p>
-            </div>
-          )}
         </div>
         )}
 
@@ -570,6 +736,7 @@ export function ApplicantDetailModal({
                       </Badge>
                     </div>
                   </div>
+                  <InterviewAgenda text={iv.agenda} className="mt-3" />
                   {/* Actions: only while interview is pending and has no feedback */}
                   {iv.status === 'Pending' && !(iv.feedbacks && iv.feedbacks.length) && (
                     editingInterview?.id === iv.name ? (
@@ -622,13 +789,7 @@ export function ApplicantDetailModal({
                     <div className="mt-3 pt-3 border-t border-gray-200 dark:border-slate-700 space-y-2">
                       <span className="text-caption font-bold text-gray-500 dark:text-slate-400 block mb-2">Submitted Feedbacks</span>
                       {iv.feedbacks.map((fb, fidx) => (
-                        <div key={fidx} className="bg-white dark:bg-slate-800 p-3 rounded-lg border border-gray-100 dark:border-slate-700">
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="text-label font-bold text-gray-900 dark:text-slate-50">{fb.interviewer}</span>
-                            <Badge variant={fb.result === 'Pass' ? 'success' : fb.result === 'Fail' ? 'danger' : 'warning'}>{fb.result}</Badge>
-                          </div>
-                          <p className="text-label text-gray-600 dark:text-slate-300 italic">"{fb.feedback}"</p>
-                        </div>
+                        <FeedbackCard key={fidx} fb={fb} />
                       ))}
                     </div>
                   )}
@@ -751,6 +912,42 @@ export function ApplicantDetailModal({
             <p className="text-sm text-gray-800 dark:text-slate-100 bg-white dark:bg-slate-800 p-3 rounded-xl border border-gray-200 dark:border-slate-700 shadow-sm">
               {formatRatingSummary(applicant.interview_rating_summary)}
             </p>
+          </div>
+        )}
+
+        {/* Signed contract: optional, once the candidate has accepted the offer */}
+        {!readOnly && ['offer_accepted', 'hired'].includes(applicant.pipeline_stage) && (
+          <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl p-5 shadow-sm space-y-3" data-testid="signed-contract">
+            <h3 className="text-sm font-bold text-gray-900 dark:text-slate-50 flex items-center gap-2">
+              <FileText className="h-4 w-4 text-brand-red" />
+              <span>Signed Contract</span>
+              <span className="text-xs font-semibold text-gray-400 dark:text-slate-500">Optional</span>
+            </h3>
+            {applicant.signed_contract ? (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <a href={applicant.signed_contract} target="_blank" rel="noreferrer" className="text-sm font-semibold text-accent hover:text-accent-hover break-all">
+                  {decodeURIComponent(applicant.signed_contract.split('/').pop() || 'Signed contract')}
+                </a>
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700">
+                    {isUploadingContract ? 'Replacing...' : 'Replace'}
+                    <input type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" className="hidden" disabled={isUploadingContract} onChange={handleContractUpload} />
+                  </label>
+                  <button type="button" onClick={handleRemoveContract} className="text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-500/10">
+                    Remove
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-gray-500 dark:text-slate-400">{applicant.pipeline_stage === 'hired' ? 'Upload the signed copy if you have it.' : 'Upload the signed copy if you have it. You can onboard the employee without it.'}</p>
+                <label className="text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-slate-200 cursor-pointer hover:bg-gray-200 dark:hover:bg-slate-600">
+                  {isUploadingContract ? 'Uploading...' : 'Upload signed contract'}
+                  <input type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" className="hidden" disabled={isUploadingContract} onChange={handleContractUpload} />
+                </label>
+              </div>
+            )}
+            {contractError && <p role="alert" className="text-xs font-semibold text-rose-600 dark:text-rose-300">{contractError}</p>}
           </div>
         )}
 
@@ -922,7 +1119,7 @@ export function ApplicantDetailModal({
 
           {/* If Interview Completed or Ready for Decision */}
           {applicant.stage === 'Replied' && (
-            <div className="flex items-center gap-2.5 w-full justify-end">
+            <div className="flex flex-wrap items-center gap-2.5 w-full justify-end">
               <Button
                 variant="primary"
                 icon={UserCheck}
@@ -958,8 +1155,8 @@ export function ApplicantDetailModal({
               both enabled — no new credentials needed). Onboard as Employee
               stays a separate, deliberate step HR takes once the candidate
               has actually confirmed acceptance. */}
-          {applicant.stage === 'Accepted' && (
-            <div className="flex items-center justify-end gap-2.5 w-full">
+          {(applicant.stage === 'Accepted' || applicant.pipeline_stage === 'offer_accepted') && (
+            <div className="flex flex-wrap items-center justify-end gap-2.5 w-full">
               {!applicant.employee && (
                 <>
                   <Button
@@ -978,13 +1175,15 @@ export function ApplicantDetailModal({
                     Talent Pool / Bench
                   </Button>
 
-                  <Button
-                    variant="secondary"
-                    icon={Send}
-                    onClick={() => setIsOfferLetterOpen(true)}
-                  >
-                    Send Offer Letter
-                  </Button>
+                  {applicant.pipeline_stage !== 'offer_accepted' && (
+                    <Button
+                      variant="secondary"
+                      icon={Send}
+                      onClick={() => setIsOfferLetterOpen(true)}
+                    >
+                      Send Offer Letter
+                    </Button>
+                  )}
                 </>
               )}
 
@@ -993,32 +1192,26 @@ export function ApplicantDetailModal({
                   <UserCheck className="h-4 w-4" />
                   Onboarded as {applicant.employee}
                 </span>
-              ) : (
+              ) : applicant.pipeline_stage === 'offer_accepted' ? (
                 <Button
                   variant="primary"
                   icon={UserCheck}
-                  isLoading={isOnboarding || isActionLoading}
-                  disabled={isOnboarding || isActionLoading}
-                  onClick={async () => {
-                    if (isOnboarding || isActionLoading) return;
-                    setIsOnboarding(true);
-                    try {
-                      const res = await callApi('st_automation.api.recruitment.onboard_candidate', { applicant_id: applicant.name });
-                      addToast(res.message || 'Successfully onboarded as Employee!', 'success');
-                      if (onRefresh) {
-                        onRefresh();
-                      }
-                      onClose();
-                    } catch (err) {
-                      addToast(err.message || 'Failed to onboard candidate', 'error');
-                    } finally {
-                      setIsOnboarding(false);
-                    }
-                  }}
+                  isLoading={isActionLoading}
+                  disabled={isActionLoading}
+                  onClick={() => setIsOnboardOpen(true)}
                 >
-                  {isOnboarding ? 'Onboarding Employee...' : 'Onboard as Employee'}
+                  Onboard as Employee
                 </Button>
-              )}
+              ) : applicant.offer && !['Draft', 'Accepted', 'Rejected'].includes(applicant.offer.status) && applicant.pipeline_stage !== 'offer_accepted' ? (
+                <Button
+                  variant="primary"
+                  icon={CheckCircle}
+                  disabled={isActionLoading}
+                  onClick={() => setIsAcceptOpen(true)}
+                >
+                  Mark Offer Accepted
+                </Button>
+              ) : null}
             </div>
           )}
 
@@ -1028,14 +1221,14 @@ export function ApplicantDetailModal({
               lets HR formally close out a bench candidate who's no longer
               relevant instead of leaving them on the bench indefinitely. */}
           {applicant.stage === 'Hold' && (
-            <div className="flex items-center gap-2.5 w-full justify-end">
+            <div className="flex flex-wrap items-center gap-2.5 w-full justify-end">
               <Button
                 variant="primary"
                 icon={RefreshCcw}
                 isLoading={isActionLoading}
                 onClick={() => handleTriggerDecision('Reconsider')}
               >
-                Reconsider for New Role
+                Reconsider
               </Button>
               <Button
                 variant="danger"
@@ -1060,7 +1253,7 @@ export function ApplicantDetailModal({
             <p className="text-sm text-gray-500 dark:text-slate-400">
               {selectedDecision === 'Select' && 'This will mark candidate as Selected and move them to the Selected stage.'}
               {selectedDecision === 'Bench' && 'This will move candidate to Talent Pool / Bench and send them a polite "keeping you in mind" email.'}
-              {selectedDecision === 'Reconsider' && 'This will move the candidate back into the active pipeline so you can make a fresh Select / Bench / Reject decision for a new role.'}
+              {selectedDecision === 'Reconsider' && 'Take this candidate off the bench. Choose where they go.'}
               {selectedDecision === 'Reject' && 'This will mark candidate as Rejected. Review or edit the email below before it is sent.'}
             </p>
             {selectedDecision === 'Select' && (
@@ -1075,6 +1268,44 @@ export function ApplicantDetailModal({
                   No interview feedback has been submitted yet.
                 </p>
               ) : null
+            )}
+
+            {selectedDecision === 'Reconsider' && (
+              <div className="space-y-3 border border-gray-200 dark:border-slate-700 rounded-xl p-3 bg-gray-50 dark:bg-slate-900/50">
+                <div>
+                  <label htmlFor="reconsider-mode" className="block text-sm font-bold text-gray-700 dark:text-slate-200 mb-1">Reconsider</label>
+                  <select
+                    id="reconsider-mode"
+                    value={reconsiderMode}
+                    onChange={(e) => setReconsiderMode(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-gray-900 dark:text-slate-50 focus:outline-none focus:border-accent"
+                  >
+                    <option value="same">Back to {applicant.benched_from_stage || 'Shortlisted'} (where they were benched from)</option>
+                    <option value="new">For a new role (a copy starts in Applied)</option>
+                  </select>
+                  <p className="text-caption text-gray-500 dark:text-slate-400 mt-1">
+                    {reconsiderMode === 'same'
+                      ? 'Their interviews, feedback and notes stay as they were.'
+                      : 'This application stays on the bench with its interviews and notes. A new application is created in Applied.'}
+                  </p>
+                </div>
+                {reconsiderMode === 'new' && (
+                  <div>
+                    <label htmlFor="reconsider-opening" className="block text-sm font-bold text-gray-700 dark:text-slate-200 mb-1">Job opening for the new application *</label>
+                    <select
+                      id="reconsider-opening"
+                      value={reconsiderOpening}
+                      onChange={(e) => setReconsiderOpening(e.target.value)}
+                      className="w-full bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-gray-900 dark:text-slate-50 focus:outline-none focus:border-accent"
+                    >
+                      <option value="">Select a job opening...</option>
+                      {jobOpenings.filter((j) => j.status !== 'Closed').map((j) => (
+                        <option key={j.name} value={j.name}>{j.job_title || j.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
             )}
 
             <div>
@@ -1122,7 +1353,7 @@ export function ApplicantDetailModal({
             )}
 
             <div className="flex items-center justify-end gap-3 pt-2">
-              <Button variant="ghost" onClick={() => setIsDecisionOpen(false)}>
+              <Button variant="ghost" onClick={() => { setIsDecisionOpen(false); setDecisionNotes(''); }}>
                 Cancel
               </Button>
               <Button
@@ -1145,6 +1376,21 @@ export function ApplicantDetailModal({
         </div>
       )}
 
+      <AcceptOfferDialog
+        isOpen={isAcceptOpen}
+        onClose={() => setIsAcceptOpen(false)}
+        candidateName={applicant.applicant_name}
+        onConfirm={handleAcceptOffer}
+      />
+
+      <OnboardDialog
+        isOpen={isOnboardOpen}
+        onClose={() => setIsOnboardOpen(false)}
+        applicantId={applicant.name}
+        candidateName={applicant.applicant_name}
+        onConfirm={handleOnboard}
+      />
+
       {/* Send Offer Letter — requires an actual file upload, nothing is
           auto-generated. The uploaded file is attached to the email
           exactly as HR provided it. */}
@@ -1161,7 +1407,7 @@ export function ApplicantDetailModal({
                 Offer Letter Attachment *
               </label>
 
-              {applicant.resume_attachment && useExistingAttachment ? (
+              {offerFileOnRecord && useExistingAttachment ? (
                 <div className="p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-800/40 bg-emerald-50/70 dark:bg-emerald-950/20 space-y-2.5">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -1170,10 +1416,10 @@ export function ApplicantDetailModal({
                       </div>
                       <div className="min-w-0">
                         <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 block">
-                          Using Attached Document
+                          Offer Letter on File
                         </span>
                         <span className="text-sm font-semibold text-gray-900 dark:text-slate-100 truncate block">
-                          {applicant.resume_attachment.split('/').pop()}
+                          {offerFileOnRecord.file_name}
                         </span>
                       </div>
                     </div>
@@ -1186,7 +1432,7 @@ export function ApplicantDetailModal({
                     </button>
                   </div>
                   <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-                    ✓ This attached file will be emailed to {applicant.applicant_name} as the offer letter.
+                    ✓ This offer letter will be emailed to {applicant.applicant_name}. Upload a different file to replace it.
                   </p>
                 </div>
               ) : (
@@ -1236,7 +1482,10 @@ export function ApplicantDetailModal({
                       </button>
                     </div>
                   )}
-                  {applicant.resume_attachment && (
+                  {!offerFileOnRecord && (
+                    <p className="text-xs text-gray-500 dark:text-slate-400">No offer letter on file yet. Upload the offer letter (PDF or Word) to send.</p>
+                  )}
+                  {offerFileOnRecord && (
                     <div className="pt-1">
                       <button
                         type="button"
@@ -1247,7 +1496,7 @@ export function ApplicantDetailModal({
                         }}
                         className="text-xs font-semibold text-accent hover:underline flex items-center gap-1 cursor-pointer"
                       >
-                        ← Use candidate's attached document ({applicant.resume_attachment.split('/').pop()})
+                        ← Use the offer letter on file ({offerFileOnRecord.file_name})
                       </button>
                     </div>
                   )}
@@ -1304,7 +1553,7 @@ export function ApplicantDetailModal({
                 variant="primary"
                 icon={Send}
                 isLoading={isSendingOffer}
-                disabled={(!offerLetterFile && !(useExistingAttachment && applicant.resume_attachment)) || !offerEmail.subject.trim() || !offerEmail.body.trim()}
+                disabled={(!offerLetterFile && !(useExistingAttachment && offerFileOnRecord)) || !offerEmail.subject.trim() || !offerEmail.body.trim()}
                 onClick={handleSendOfferLetter}
               >
                 Send Offer Letter

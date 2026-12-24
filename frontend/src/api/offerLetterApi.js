@@ -33,6 +33,12 @@ export const offerLetterApi = {
   getFormMetadata: (company) =>
     callApi('st_automation.api.offer_letter.get_offer_form_metadata', { company }, 'GET'),
 
-  onboardFromOffer: (offerName) =>
-    callApi('st_automation.api.offer_letter.onboard_from_offer', { offer_name: offerName }),
+  onboardFromOffer: (offerName, options = {}) =>
+    callApi('st_automation.api.offer_letter.onboard_from_offer', {
+      offer_name: offerName,
+      assign_leaves: options.assign_leaves === false ? 0 : 1,
+      create_user: options.create_user === false ? 0 : 1,
+      assign_department: options.assign_department === false ? 0 : 1,
+      leave_policy: options.leave_policy,
+    }),
 };

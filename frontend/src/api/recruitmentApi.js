@@ -28,7 +28,7 @@ export const recruitmentApi = {
       conflict_explanation: conflictExplanation || undefined,
     }),
   
-  recordDecision: (applicantId, decision, notes, salaryOffered, designation, emailSubject, emailBody) => 
+  recordDecision: (applicantId, decision, notes, salaryOffered, designation, emailSubject, emailBody, jobOpening) => 
     callApi('st_automation.api.recruitment.record_decision', {
       applicant_id: applicantId,
       decision,
@@ -36,14 +36,39 @@ export const recruitmentApi = {
       salary_offered: salaryOffered,
       designation,
       email_subject: emailSubject,
-      email_body: emailBody
+      email_body: emailBody,
+      job_opening: jobOpening,
     }),
+
+  getOnboardingOptions: (applicantId, offerName) =>
+    callApi('st_automation.api.recruitment.get_onboarding_options', { applicant_id: applicantId || undefined, offer_name: offerName || undefined }, 'GET'),
+
+  onboardCandidate: (applicantId, options = {}) =>
+    callApi('st_automation.api.recruitment.onboard_candidate', {
+      applicant_id: applicantId,
+      assign_leaves: options.assign_leaves === false ? 0 : 1,
+      create_user: options.create_user === false ? 0 : 1,
+      assign_department: options.assign_department === false ? 0 : 1,
+      leave_policy: options.leave_policy,
+    }),
+
+  acceptOffer: (offerName, fileUrl) =>
+    callApi('st_automation.api.recruitment.accept_offer', { offer_name: offerName, file_url: fileUrl || undefined }),
+
+  attachSignedContract: (applicantId, fileUrl) =>
+    callApi('st_automation.api.recruitment.attach_signed_contract', { applicant_id: applicantId, file_url: fileUrl }),
+
+  removeSignedContract: (applicantId) =>
+    callApi('st_automation.api.recruitment.remove_signed_contract', { applicant_id: applicantId }),
 
   getRejectionEmailPreview: (applicantId) =>
     callApi('st_automation.api.recruitment.get_rejection_email_preview', { applicant_id: applicantId }, 'GET'),
 
   attachResume: (applicantId, resumeAttachment) =>
     callApi('st_automation.api.recruitment.attach_resume', { applicant_id: applicantId, resume_attachment: resumeAttachment }),
+
+  getApplicantNotes: (applicantId) =>
+    callApi('st_automation.api.recruitment.get_applicant_notes', { applicant_id: applicantId }, 'GET'),
 
   getApplicantEmails: (applicantId) =>
     callApi('st_automation.api.recruitment.get_applicant_emails', { applicant_id: applicantId }, 'GET'),
@@ -83,9 +108,6 @@ export const recruitmentApi = {
 
   toggleJobOpening: (jobOpeningId, publish) => 
     callApi('st_automation.api.recruitment.toggle_job_opening', { job_opening_id: jobOpeningId, publish }),
-
-  onboardCandidate: (applicantId) => 
-    callApi('st_automation.api.recruitment.onboard_candidate', { applicant_id: applicantId }),
 
   deleteJobOpening: (jobName) =>
     callApi('st_automation.api.recruitment.delete_job_opening', { job_name: jobName }),

@@ -323,7 +323,7 @@ export function AppContent() {
   const VALID_TABS = [
     'recruitment-pipeline', 'job-openings', 'my-interviews', 'offer-letters',
     'onboarding-pipeline', 'exit-pipeline', 'payroll-command', 'run-payroll',
-    ...(FEATURES.loans ? ['loans'] : []), 'salary-structures', 'salary-slips', 'staff-feedback', 'my-feedback', 'feedback-analytics',
+    ...(FEATURES.loans ? ['loans'] : []), 'salary-structures', 'salary-slips', 'staff-feedback', 'my-feedback', 'all-feedback', 'feedback-analytics',
     'templates', 'diagnostics',
   ];
   const hashTab = () => {
@@ -453,10 +453,10 @@ export function AppContent() {
     }
   };
 
-  const handleDecision = async (applicantId, decision, notes, emailSubject, emailBody) => {
+  const handleDecision = async (applicantId, decision, notes, emailSubject, emailBody, jobOpening) => {
     setIsActionLoading(true);
     try {
-      const res = await recruitmentApi.recordDecision(applicantId, decision, notes, undefined, undefined, emailSubject, emailBody);
+      const res = await recruitmentApi.recordDecision(applicantId, decision, notes, undefined, undefined, emailSubject, emailBody, jobOpening);
       addToast(res.message || `Decision recorded: ${decision}`, 'success');
       loadRecruitment();
       setActiveApplicant(null);
@@ -475,7 +475,7 @@ export function AppContent() {
       // was created with "No resume attached". Upload first, then pass the URL.
       const { resume_file, ...payload } = formData;
       if (resume_file) {
-        const uploaded = await uploadFile(resume_file, { isPrivate: true });
+        const uploaded = await uploadFile(resume_file, { isPrivate: false });
         payload.resume_attachment = uploaded.file_url;
       }
       const res = await recruitmentApi.quickAddApplicant(payload);
@@ -900,7 +900,7 @@ export function AppContent() {
           )}
 
           {/* Feedback Module */}
-          {(activeTab === 'staff-feedback' || activeTab === 'my-feedback' || activeTab === 'feedback-analytics') && (
+          {(activeTab === 'staff-feedback' || activeTab === 'my-feedback' || activeTab === 'all-feedback' || activeTab === 'feedback-analytics') && (
             <FeedbackPortal
               viewMode={activeTab}
               selectedCompany={selectedCompany}
@@ -922,6 +922,7 @@ export function AppContent() {
         applicant={activeApplicant}
         onShortlist={handleShortlist}
         onDecision={handleDecision}
+        jobOpenings={jobOpenings}
         onRefresh={loadRecruitment}
         onOpenFeedback={(item) => setActiveInterviewForFeedback(item)}
         onResumeAttached={async (name) => {

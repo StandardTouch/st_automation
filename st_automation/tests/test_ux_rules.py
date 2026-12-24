@@ -62,9 +62,10 @@ class TestPayrollEligibilityClassification(unittest.TestCase):
 		el, ex, _ = classify([person(1)], [ssa("E1", "2026-12-01")])
 		self.assertEqual((names(el), names(ex)), ([], ["E1"]))
 
-	def test_assignment_starting_on_period_end_counts(self):
-		el, _, _ = classify([person(1)], [ssa("E1", "2026-11-30")])
-		self.assertEqual(names(el), ["E1"])
+	def test_assignment_starting_on_period_end_is_excluded(self):
+		# HRMS needs the structure on the slip start date, so this would fail at slip creation.
+		el, ex, _ = classify([person(1)], [ssa("E1", "2026-11-30")])
+		self.assertEqual((names(el), names(ex)), ([], ["E1"]))
 
 	def test_latest_assignment_supersedes_older_one(self):
 		# older valid assignment, newer one points at an inactive structure: latest wins -> excluded
@@ -408,3 +409,34 @@ class TestPayrollCliHelperDoesNotBypassSafeguards(unittest.TestCase):
 
 if __name__ == "__main__":
 	unittest.main()
+
+
+class TestAssignmentMustStartByPeriodStart(unittest.TestCase):
+	"""HRMS slips look the structure up on the slip start date, so a mid-period assignment must not be 'eligible'."""
+
+	def test_assignment_starting_mid_period_is_excluded_with_a_clear_reason(self):
+		el, ex, _ = classify([person(1)], [ssa("E1", "2026-11-20")])
+		self.assertEqual((names(el), names(ex)), ([], ["E1"]))
+		self.assertIn("starts on 2026-11-20", ex[0]["reason"])
+
+	def test_assignment_on_period_start_is_eligible(self):
+		el, _, _ = classify([person(1)], [ssa("E1", "2026-11-01")])
+		self.assertEqual(names(el), ["E1"])
+
+	def test_mid_period_joiner_needs_assignment_by_joining_date(self):
+		joiner = person(1, date_of_joining="2026-11-15")
+		self.assertEqual(names(classify([joiner], [ssa("E1", "2026-11-15")])[0]), ["E1"])
+		self.assertEqual(names(classify([joiner], [ssa("E1", "2026-11-20")])[1]), ["E1"])
+
+
+class TestBulkAssignJoiningDate(unittest.TestCase):
+	def run_it(self, frm, joined):
+		rows = [{"employee": "E1", "salary_structure": "Basic", "base": 100, "from_date": frm}]
+		return payroll._validate_bulk_assignments(rows, {"Basic"}, {"E1": "Acme"}, set(), {"E1": joined})
+
+	def test_date_before_joining_is_a_preview_problem(self):
+		p = self.run_it("2026-12-01", "2026-12-03")
+		self.assertIn("before the joining date", p[0]["errors"][0])
+
+	def test_date_on_or_after_joining_is_fine(self):
+		self.assertEqual(self.run_it("2026-12-03", "2026-12-03"), [])

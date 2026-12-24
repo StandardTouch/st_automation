@@ -5,6 +5,7 @@ import { renderWithToast } from './helpers.jsx';
 
 vi.mock('../../src/api/recruitmentApi', () => ({
   recruitmentApi: {
+    getApplicantNotes: vi.fn().mockResolvedValue({ data: [] }),
     getApplicantEmails: vi.fn().mockResolvedValue({ data: [] }),
     getApplicantInterviews: vi.fn().mockResolvedValue({ data: [] }),
     getRejectionEmailPreview: vi.fn().mockResolvedValue({ data: {} }),

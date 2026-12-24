@@ -3,7 +3,9 @@ from frappe.utils import nowdate, getdate, formatdate
 from st_automation.api.utils import (
 	success_response, error_response, get_hr_manager_emails
 )
-from st_automation.api.recruitment import _resolve_designation, _get_default_company
+from st_automation.api.recruitment import (
+	_resolve_designation, _get_default_company, onboarding_flags, _opening_department, _apply_onboarding_steps,
+)
 
 RESPONSIBILITY_PRESETS = {
 	"ERP Developer / Engineer": [
@@ -545,7 +547,7 @@ def get_offer_form_metadata(company=None):
 
 
 @frappe.whitelist()
-def onboard_from_offer(offer_name):
+def onboard_from_offer(offer_name, assign_leaves=1, create_user=1, assign_department=1, leave_policy=None):
 	"""Converts an accepted Job Offer into an Employee record in ERPNext and links the offer."""
 	user = frappe.session.user
 	roles = set(frappe.get_roles(user))
@@ -606,6 +608,10 @@ def onboard_from_offer(offer_name):
 		if desig:
 			emp.designation = _resolve_designation(desig)
 
+		flags = onboarding_flags(assign_leaves, create_user, assign_department, leave_policy)
+		if flags["assign_department"] and getattr(offer, "job_applicant", None):
+			emp.department = _opening_department(frappe.db.get_value("Job Applicant", offer.job_applicant, "job_title"))
+
 		emp.company = offer.company or _get_default_company()
 
 		if getattr(offer, "job_applicant", None):
@@ -638,10 +644,15 @@ def onboard_from_offer(offer_name):
 
 		frappe.db.commit()
 
+		warnings = _apply_onboarding_steps(emp, flags)
+		message = f"Successfully onboarded {candidate_name} as Employee {emp.name} in ERPNext!"
+		if warnings:
+			message += " Note: " + " ".join(warnings)
 		return success_response({
 			"employee": emp.name,
-			"offer_name": offer.name
-		}, message=f"Successfully onboarded {candidate_name} as Employee {emp.name} in ERPNext!")
+			"offer_name": offer.name,
+			"warnings": warnings,
+		}, message=message)
 
 	except Exception as e:
 		return error_response(f"Error onboarding candidate: {str(e)}", e)

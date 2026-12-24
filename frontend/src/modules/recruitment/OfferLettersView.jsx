@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
-import { formatDate } from '../../api/client';
+import { formatDate, uploadFile } from '../../api/client';
 import { useToast } from '../../components/common/Toast';
 import { offerLetterApi } from '../../api/offerLetterApi';
 import { DateInput } from '../../components/common/DateInput';
@@ -14,6 +14,9 @@ import { useEscapeClose } from '../../components/common/useEscapeClose';
 import { Portal } from '../../components/common/Portal';
 import { DialogA11y } from '../../components/common/DialogA11y';
 import { confirmAction } from '../../components/common/ConfirmDialog';
+import { OnboardDialog } from './OnboardDialog';
+import { AcceptOfferDialog } from './AcceptOfferDialog';
+import { recruitmentApi } from '../../api/recruitmentApi';
 
 export function OfferLettersView({
   offers = [],
@@ -41,6 +44,8 @@ export function OfferLettersView({
   useEscapeClose(!!selectedOffer && !!previewHtml, () => { setSelectedOffer(null); setPreviewHtml(''); });
   const [isSending, setIsSending] = useState(false);
   const [onboardingOffer, setOnboardingOffer] = useState(null);
+  const [onboardTarget, setOnboardTarget] = useState(null);
+  const [acceptTarget, setAcceptTarget] = useState(null);
 
   // Form State for Generator
   const [formData, setFormData] = useState({
@@ -120,17 +125,12 @@ export function OfferLettersView({
     }
   };
 
-  const handleOnboardOffer = async (offerName) => {
-    const target = offers.find((o) => o.name === offerName);
-    if (!(await confirmAction({
-      title: 'Onboard as employee?',
-      message: `This creates an Employee record for ${target?.applicant_name || 'the candidate'} and starts their onboarding checklist. It cannot be undone from here.`,
-      confirmLabel: 'Create employee',
-    }))) return;
+  const handleOnboardOffer = async (offerName, options) => {
     setOnboardingOffer(offerName);
     try {
-      const res = await offerLetterApi.onboardFromOffer(offerName);
-      addToast(res.message || 'Successfully onboarded candidate as Employee in ERPNext!', 'success');
+      const res = await offerLetterApi.onboardFromOffer(offerName, options);
+      addToast(res.message || 'Successfully onboarded candidate as Employee in ERPNext!', res.data?.warnings?.length ? 'warning' : 'success');
+      setOnboardTarget(null);
       if (onRefresh) onRefresh();
     } catch (err) {
       addToast(err.message || 'Failed to onboard candidate', 'error');
@@ -240,7 +240,29 @@ export function OfferLettersView({
     }, 500);
   };
 
+  // Accepting asks for the optional signed contract in a dialog; the select snaps back until it is confirmed.
+  const handleAcceptOffer = async (file) => {
+    const target = acceptTarget;
+    let fileUrl;
+    if (file) {
+      const uploaded = await uploadFile(file, { isPrivate: true, doctype: 'Job Applicant', docname: target.job_applicant });
+      fileUrl = uploaded.file_url;
+    }
+    const res = await recruitmentApi.acceptOffer(target.name, fileUrl);
+    addToast(res.message || 'Offer marked as accepted.', 'success');
+    setAcceptTarget(null);
+    if (onRefresh) onRefresh();
+  };
+
   const handleUpdateStatus = async (offerName, newStatus) => {
+    if (newStatus === 'Accepted') {
+      const target = offers.find((o) => o.name === offerName);
+      if (target?.job_applicant) {
+        setAcceptTarget(target);
+        if (onRefresh) onRefresh();
+        return;
+      }
+    }
     if (newStatus === 'Accepted' || newStatus === 'Rejected') {
       const target = offers.find((o) => o.name === offerName);
       const accepted = newStatus === 'Accepted';
@@ -453,29 +475,30 @@ export function OfferLettersView({
                             {offer.status || 'Draft'}
                           </span>
                         )}
+                        <div className="mt-1.5 empty:hidden">
+                            {offer.status === 'Accepted' && (
+                              offer.employee ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800">
+                                  <UserCheck className="h-3.5 w-3.5" />
+                                  Onboarded ({offer.employee})
+                                </span>
+                              ) : isHR && (
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  icon={UserCheck}
+                                  isLoading={onboardingOffer === offer.name}
+                                  disabled={Boolean(onboardingOffer)}
+                                  onClick={() => setOnboardTarget(offer)}
+                                >
+                                  Onboard Employee
+                                </Button>
+                              )
+                            )}
+                        </div>
                       </td>
                       <td className="py-4 px-3 text-right">
-                        <div className="flex flex-wrap items-center justify-end gap-2">
-                          {offer.status === 'Accepted' && (
-                            offer.employee ? (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800">
-                                <UserCheck className="h-3.5 w-3.5" />
-                                Onboarded ({offer.employee})
-                              </span>
-                            ) : isHR && (
-                              <Button
-                                variant="primary"
-                                size="sm"
-                                icon={UserCheck}
-                                isLoading={onboardingOffer === offer.name}
-                                disabled={Boolean(onboardingOffer)}
-                                onClick={() => handleOnboardOffer(offer.name)}
-                              >
-                                Onboard Employee
-                              </Button>
-                            )
-                          )}
-
+                        <div className="flex flex-nowrap items-center justify-end gap-2 whitespace-nowrap">
                           <Button
                             variant="secondary"
                             size="sm"
@@ -1097,6 +1120,21 @@ export function OfferLettersView({
           </div>
         </div></DialogA11y></Portal>
       )}
+
+      <AcceptOfferDialog
+        isOpen={Boolean(acceptTarget)}
+        onClose={() => setAcceptTarget(null)}
+        candidateName={acceptTarget?.applicant_name}
+        onConfirm={handleAcceptOffer}
+      />
+
+      <OnboardDialog
+        isOpen={Boolean(onboardTarget)}
+        onClose={() => setOnboardTarget(null)}
+        offerName={onboardTarget?.name}
+        candidateName={onboardTarget?.applicant_name}
+        onConfirm={(options) => handleOnboardOffer(onboardTarget.name, options)}
+      />
     </div>
   );
 }

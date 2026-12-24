@@ -143,6 +143,38 @@ def setup_custom_fields():
 				"insert_after": "interview_rating_summary",
 				"read_only": 1,
 			},
+			{
+				"fieldname": "benched_from_status",
+				"label": "Benched From (Status)",
+				"fieldtype": "Data",
+				"insert_after": "booked_slot_time",
+				"read_only": 1,
+				"hidden": 1,
+				"no_copy": 1,
+			},
+			{
+				"fieldname": "benched_from_stage",
+				"label": "Benched From (Stage)",
+				"fieldtype": "Data",
+				"insert_after": "benched_from_status",
+				"read_only": 1,
+				"no_copy": 1,
+			},
+			{
+				"fieldname": "signed_contract",
+				"label": "Signed Contract",
+				"fieldtype": "Attach",
+				"insert_after": "booked_slot_time",
+				"no_copy": 1,
+			},
+			{
+				"fieldname": "reconsidered_from",
+				"label": "Reconsidered From Application",
+				"fieldtype": "Data",
+				"insert_after": "benched_from_stage",
+				"read_only": 1,
+				"no_copy": 1,
+			},
 		],
 		"Job Opening": [
 			{

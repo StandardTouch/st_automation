@@ -4,6 +4,7 @@ import { FeedbackFormView } from './FeedbackFormView';
 import { FeedbackThankYouView } from './FeedbackThankYouView';
 import { MyFeedbackListView } from './MyFeedbackListView';
 import { FeedbackOverviewAdminView } from './FeedbackOverviewAdminView';
+import { AllFeedbackView } from './AllFeedbackView';
 import { FeedbackCardLayoutView } from './FeedbackCardLayoutView';
 import { Sparkles, LayoutTemplate, Layers } from 'lucide-react';
 
@@ -30,6 +31,10 @@ export function FeedbackPortal({
         }} 
       />
     );
+  }
+
+  if (viewMode === 'all-feedback') {
+    return <AllFeedbackView selectedCompany={selectedCompany} />;
   }
 
   if (viewMode === 'feedback-analytics') {

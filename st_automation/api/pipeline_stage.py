@@ -6,8 +6,8 @@ records (Job Applicant, Interview, Job Offer, Email Queue, Employee). Each
 candidate lands in exactly one stage; terminal states beat active ones.
 
 Precedence (first match wins):
-  1 Hired  2 Rejected  3 Talent Pool / Bench  4 Offer Sent  5 Selected
-  6 Interview Completed  7 Interview Scheduled  8 Shortlisted  9 Applied
+  1 Hired  2 Rejected  3 Talent Pool / Bench  4 Offer Accepted  5 Offer Sent
+  6 Selected  7 Interview Completed  8 Interview Scheduled  9 Shortlisted  10 Applied
 """
 
 ACTIVE_STAGES = [
@@ -17,6 +17,7 @@ ACTIVE_STAGES = [
 	("interview_completed", "Interview Completed"),
 	("selected", "Selected"),
 	("offer_sent", "Offer Sent"),
+	("offer_accepted", "Offer Accepted"),
 ]
 ARCHIVE_STAGES = [
 	("hired", "Hired"),
@@ -87,20 +88,21 @@ def derive_stage(f):
 			badges.append(("Interview still scheduled", "warn"))
 		return "bench", badges
 
-	# 4 Offer Sent: an offer exists AND its email to the candidate is verified Sent,
-	# or the candidate already answered Accepted (then flagged if the send is unverified).
-	if offer and offer.get("status") in ("Awaiting Response", "Accepted"):
-		comm = offer.get("comm_state") or "none"
-		if comm in ("sent", "queued") or offer.get("status") == "Accepted":
-			if offer.get("status") == "Accepted":
-				badges.append(("Accepted - ready to hire", "good"))
-				if comm not in ("sent", "queued"):
-					badges.append(("Send not verified", "warn"))
-			else:
-				badges.append(("Awaiting response", "neutral"))
+	# 4 Offer Accepted: the candidate said yes (offer status Accepted). Onboarding starts here.
+	if offer and offer.get("status") == "Accepted":
+		if offer.get("comm_state") not in ("sent", "queued"):
+			badges.append(("Offer email not verified", "warn"))
+		if offer.get("signed_contract"):
+			badges.append(("Signed contract on file", "good"))
+		return "offer_accepted", badges
+
+	# 5 Offer Sent: an offer exists AND its email to the candidate is verified Sent or queued.
+	if offer and offer.get("status") == "Awaiting Response":
+		if (offer.get("comm_state") or "none") in ("sent", "queued"):
+			badges.append(("Awaiting response", "neutral"))
 			return "offer_sent", badges
 
-	# 5 Selected: explicit decision (status Accepted with an offer or a recorded decision).
+	# 6 Selected: explicit decision (status Accepted with an offer or a recorded decision).
 	if status == "Accepted" and (offer or f.get("selected_decision")):
 		comm = (offer or {}).get("comm_state") or "none"
 		if not offer:

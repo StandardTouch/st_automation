@@ -42,6 +42,7 @@ export function KanbanBoard({
     { id: 'interview_completed', label: 'Interview Completed', border: 'border-indigo-500/40', bg: 'bg-indigo-500/10' },
     { id: 'selected', label: 'Selected', border: 'border-emerald-500/40', bg: 'bg-emerald-500/10' },
     { id: 'offer_sent', label: 'Offer Sent', border: 'border-teal-500/40', bg: 'bg-teal-500/10' },
+    { id: 'offer_accepted', label: 'Offer Accepted', border: 'border-lime-500/40', bg: 'bg-lime-500/10' },
   ];
 
   const decisionStages = [
@@ -199,7 +200,7 @@ export function KanbanBoard({
           return (
             <div
               key={col.id}
-              className={`flex flex-col min-w-[240px] w-[82%] shrink-0 sm:w-auto sm:min-w-[216px] sm:flex-1 sm:basis-[216px] sm:shrink ${currentColumns.length === 1 ? 'sm:max-w-md' : ''} bg-white dark:bg-slate-800/60 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3 snap-start`}
+              className={`flex flex-col min-w-[260px] w-[85%] shrink-0 sm:w-[300px] sm:min-w-[300px] ${currentColumns.length === 1 ? 'sm:w-full sm:max-w-md' : ''} bg-white dark:bg-slate-800/60 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3 snap-start`}
             >
               {/* Column Header */}
               <div className="flex items-center justify-between px-2 py-2 mb-3 border-b border-gray-200 dark:border-slate-700">
@@ -269,12 +270,12 @@ export function KanbanBoard({
                       )}
 
                       {/* Who the offer went to */}
-                      {applicant.offer && (col.id === 'offer_sent' || col.id === 'selected') && (
+                      {applicant.offer && (col.id === 'offer_sent' || col.id === 'offer_accepted' || col.id === 'selected') && (
                         <div className="text-label text-brand-grey space-y-0.5">
                           {applicant.offer.sent_to ? (
                             <div>Offer sent to <span className="font-semibold text-gray-700 dark:text-slate-200 break-all">{applicant.offer.sent_to}</span></div>
                           ) : (
-                            <div>Offer {applicant.offer.name}: not yet sent</div>
+                            <div>Offer {applicant.offer.name}: {col.id === 'offer_sent' ? 'email is queued, not delivered yet' : col.id === 'offer_accepted' ? 'accepted' : 'not yet sent'}</div>
                           )}
                         </div>
                       )}
@@ -355,8 +356,18 @@ export function KanbanBoard({
                             onClick={(e) => { e.stopPropagation(); onOpenOffers(applicant); }}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-label font-bold whitespace-nowrap bg-accent hover:bg-accent-hover text-white transition-colors"
                           >
+                            <FileText className="h-3 w-3" />
+                            <span>View offer</span>
+                          </button>
+                        )}
+
+                        {col.id === 'offer_accepted' && (
+                          <button
+                            onClick={(e) => { e.stopPropagation(); onOpenApplicant(applicant); }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-label font-bold whitespace-nowrap bg-accent hover:bg-accent-hover text-white transition-colors"
+                          >
                             <UserCheck className="h-3 w-3" />
-                            <span>{applicant.offer?.status === 'Accepted' ? 'Complete hiring' : 'View offer'}</span>
+                            <span>Onboard</span>
                           </button>
                         )}
 

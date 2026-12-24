@@ -3,6 +3,7 @@ from frappe.utils import (
 	now_datetime, add_to_date, get_datetime, format_datetime,
 	get_url, getdate, nowdate, cint
 )
+import html
 import json
 from datetime import datetime, timedelta
 from frappe.rate_limiter import rate_limit
@@ -29,7 +30,7 @@ def get_recruitment_overview():
 		shortlisted = n("shortlisted")
 		interviews_scheduled = n("interview_scheduled")
 		decisions_pending = n("interview_completed")
-		selected = n("selected", "offer_sent", "hired")
+		selected = n("selected", "offer_sent", "offer_accepted", "hired")
 		active_jobs = frappe.db.count("Job Opening", {"status": "Open"})
 
 		# Upcoming interviews
@@ -120,8 +121,8 @@ def get_pipeline(job_opening=None, search=None, company=None):
 				"name", "applicant_name", "email_id", "phone_number",
 				"job_title", "status", "creation", "resume_attachment",
 				"booking_token", "booking_token_expiry", "talent_pool_tag",
-				"interview_rating_summary", "booked_slot_time"
-			],
+				"interview_rating_summary", "booked_slot_time",
+			] + [f for f in ("benched_from_stage", "reconsidered_from", "signed_contract") if frappe.db.has_column("Job Applicant", f)],  # added by migrate
 			filters=filters,
 			or_filters=or_filters,
 			order_by="creation desc",
@@ -205,11 +206,14 @@ def get_pipeline(job_opening=None, search=None, company=None):
 
 			# New Kanban stage, derived from the real records (see pipeline_stage.py).
 			expiry = app.get("booking_token_expiry")
+			offer_fact = f.get("offer")
+			if offer_fact:
+				offer_fact = dict(offer_fact, signed_contract=app.get("signed_contract"))
 			pstage, badges = derive_stage({
 				"status": raw_status,
 				"talent_pool_tag": talent_pool,
 				"employee": app["employee"],
-				"offer": f.get("offer"),
+				"offer": offer_fact,
 				"selected_decision": f.get("selected_decision"),
 				"interviews": f.get("interviews") or [],
 				"booking_token": booking_token,
@@ -218,7 +222,7 @@ def get_pipeline(job_opening=None, search=None, company=None):
 			})
 			app["pipeline_stage"] = pstage
 			app["pipeline_badges"] = [{"label": l, "tone": t} for l, t in badges]
-			app["offer"] = f.get("offer")
+			app["offer"] = offer_fact
 			ivs = f.get("interviews") or []
 			need = sum(interview_feedback_needed(i.get("assigned")) for i in ivs)
 			have = sum(min(i.get("feedback") or 0, interview_feedback_needed(i.get("assigned"))) for i in ivs)
@@ -230,6 +234,8 @@ def get_pipeline(job_opening=None, search=None, company=None):
 				"next_time": str(min(upcoming)) if upcoming else None,
 			}
 			board[pstage].append(app)
+
+		_name_the_rejecter(board.get("rejected") or [])
 
 		return success_response({
 			"stages": stages,
@@ -347,8 +353,138 @@ def _pipeline_facts(applicants):
 	return facts
 
 
+def _name_the_rejecter(cards):
+	"""'Rejected by us' becomes 'Rejected by <name>' where the rejection comment tells who did it.
+	One query for the whole column; a card with no such comment keeps the generic label."""
+	cards = [c for c in cards if any(b["label"] == "Rejected by us" for b in c.get("pipeline_badges", []))]
+	if not cards:
+		return
+	who = {}
+	for c in frappe.get_all(
+		"Comment",
+		filters={"reference_doctype": "Job Applicant", "reference_name": ["in", [c.name for c in cards]], "comment_type": "Comment", "content": ["like", "%Hiring Decision: REJECTED%"]},
+		fields=["reference_name", "owner"], order_by="creation asc",
+	):
+		who[c.reference_name] = c.owner  # newest wins
+	names = {u.name: u.full_name for u in frappe.get_all("User", filters={"name": ["in", list(set(who.values()))]}, fields=["name", "full_name"])} if who else {}
+	for c in cards:
+		owner = who.get(c.name)
+		if not owner or owner == "Guest":
+			continue
+		label = f"Rejected by {names.get(owner) or owner}"
+		for b in c["pipeline_badges"]:
+			if b["label"] == "Rejected by us":
+				b["label"] = label
+
+
+def _mime_to_preview(raw):
+	"""Turn a raw Email Queue message (MIME text) into (subject, html_body, attachment_names).
+
+	The queue stores the whole MIME message; showing it as HTML printed headers and
+	base64 parts. Use the HTML part, else the text part escaped, never the raw MIME."""
+	from email import message_from_string, policy
+	msg = message_from_string(raw or "", policy=policy.default)
+	subject = str(msg["Subject"] or "").strip()
+	body = msg.get_body(preferencelist=("html", "plain"))
+	content = ""
+	if body is not None:
+		text = body.get_content()
+		if body.get_content_subtype() == "html":
+			content = text
+		else:
+			content = frappe.utils.escape_html(text).replace("\n", "<br>")
+	names = [p.get_filename() for p in msg.iter_attachments() if p.get_filename()]
+	return subject, content, names
+
+
+def _queued_attachment_names(raw):
+	"""File names for the [{"fid": ...}] attachment list stored on an Email Queue row."""
+	try:
+		items = json.loads(raw) if raw else []
+	except (TypeError, ValueError):
+		return []
+	names = []
+	for it in items if isinstance(items, list) else []:
+		fid = it.get("fid") if isinstance(it, dict) else None
+		name = frappe.db.get_value("File", fid, "file_name") if fid else None
+		if name:
+			names.append(name)
+	return names
+
+
+_EMAIL_STYLE = "font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.6; color: #222222; max-width: 560px;"
+
+
+def _plain_to_html(value):
+	"""Escape for an email body. Frappe already stores some text HTML-escaped ("&amp;"), so decode first or an "&" shows as "&amp;"."""
+	return frappe.utils.escape_html(html.unescape(value or ""))
+
+
+def _when_text(value):
+	"""'Friday, 1 February 2030 at 10:00 AM': unambiguous, unlike 01-02-2030 10:00."""
+	dt = frappe.utils.get_datetime(value)
+	return f"{dt.strftime('%A')}, {dt.day} {dt.strftime('%B %Y')} at {dt.strftime('%I:%M %p').lstrip('0')}"
+
+
+def _interviewer_email_html(interviewer, candidate, role, round_name, when, feedback_url, agenda=None, candidate_email=None, candidate_phone=None):
+	"""Interview assignment mail to an interviewer: short, plain, written the way a colleague would."""
+	e = _plain_to_html
+	first = (interviewer or "").strip().split(" ")[0] or "there"
+	details = ", ".join(x for x in (candidate_email, candidate_phone) if x)
+	agenda_html = ""
+	if agenda and agenda.strip():
+		agenda_html = f"<p>HR added a note for this interview:<br>{e(agenda.strip()).replace(chr(10), '<br>')}</p>"
+	return (
+		f'<div style="{_EMAIL_STYLE}">'
+		f"<p>Hi {e(first)},</p>"
+		f"<p>Could you take the {e(round_name)} interview with {e(candidate)} for the {e(role)} role? "
+		f"It is on {e(_when_text(when))}.</p>"
+		+ (f"<p>You can reach the candidate at {e(details)}.</p>" if details else "")
+		+ agenda_html
+		+ f'<p>Once you have spoken to them, please add your feedback in <a href="{e(feedback_url)}">this short form</a>.</p>'
+		"<p>The link is yours alone, so please do not forward it.</p>"
+		"<p>Thanks,<br>HR Team, Standard Touch</p>"
+		"</div>"
+	)
+
+
+def _interview_confirmed_email_html(candidate, role, when):
+	e = _plain_to_html
+	return (
+		f'<div style="{_EMAIL_STYLE}">'
+		f"<p>Hi {e((candidate or '').strip().split(' ')[0] or 'there')},</p>"
+		f"<p>Your interview for the {e(role)} role is booked for {e(_when_text(when))}.</p>"
+		"<p>If that time no longer works, just reply to this email and we will find another.</p>"
+		"<p>Thanks,<br>HR Team, Standard Touch</p>"
+		"</div>"
+	)
+
+
+def _dedupe_emails(rows, window_seconds=10):
+	"""One entry per email actually sent. The same send can be recorded as a Communication
+	on the applicant, one on the Job Offer and an Email Queue row; keep the first of rows
+	with the same subject created within `window_seconds` (callers pass preferred rows
+	first). Different subjects (e.g. interview round 1 vs round 2) are always kept."""
+	kept = []
+	for r in rows:
+		subj = (r.get("subject") or "").strip().lower()
+		ts = r["creation"]
+		dup = next((k for k in kept if (k.get("subject") or "").strip().lower() == subj and abs((k["creation"] - ts).total_seconds()) <= window_seconds), None)
+		if dup is not None:
+			# The Communication has no attachment list; keep the queue row's.
+			if not dup.get("attachments") and r.get("attachments"):
+				dup["attachments"] = r["attachments"]
+			continue
+		kept.append(r)
+	return kept
+
+
 def _recent_applicant_emails(applicant_id, within_seconds=None, limit=30):
-	"""Emails (Communication records) linked to a Job Applicant, Job Offer, Interview, or recipient."""
+	"""Emails (Communication records) linked to a Job Applicant, Job Offer, Interview, or recipient.
+
+	Automated Messages are included: a Notification (for example "when status changes to
+	Replied") records its mail as one, and the Email Queue row that also shows it is purged
+	by Frappe after a while, which made shortlist mails disappear from the profile."""
 	app_doc = frappe.get_doc("Job Applicant", applicant_id) if frappe.db.exists("Job Applicant", applicant_id) else None
 	if not app_doc:
 		return []
@@ -381,7 +517,7 @@ def _recent_applicant_emails(applicant_id, within_seconds=None, limit=30):
 		f"""
 		SELECT name, subject, recipients, content, creation, delivery_status, sent_or_received
 		FROM `tabCommunication`
-		WHERE communication_type = 'Communication'
+		WHERE communication_type IN ('Communication', 'Automated Message')
 		  AND communication_medium = 'Email'
 		  AND ({where_clause})
 		  {time_cond}
@@ -402,7 +538,7 @@ def _recent_applicant_emails(applicant_id, within_seconds=None, limit=30):
 	eq_where = " OR ".join(eq_conds)
 	eq_rows = frappe.db.sql(
 		f"""
-		SELECT DISTINCT eq.name, eq.sender AS subject_fallback, eq.message AS content,
+		SELECT DISTINCT eq.name, eq.sender AS subject_fallback, eq.message AS content, eq.attachments AS queued_attachments,
 		       eq.creation, eq.status AS delivery_status,
 		       GROUP_CONCAT(DISTINCT eqr.recipient SEPARATOR ', ') AS recipients
 		FROM `tabEmail Queue` eq
@@ -416,32 +552,100 @@ def _recent_applicant_emails(applicant_id, within_seconds=None, limit=30):
 		params,
 		as_dict=True,
 	)
-	seen = {(r.get("recipients") or "", (r.get("content") or "")[:80]) for r in sent}
 	for eq in eq_rows:
-		msg = eq.get("content") or ""
-		# Extract Subject: header from raw MIME message if present
-		subj = "Notification Email"
 		try:
 			# policy.default decodes folded / RFC 2047 "=?utf-8?b?...?=" subjects (BUG-21)
-			from email import message_from_string, policy
-			subj = str(message_from_string(msg, policy=policy.default)["Subject"] or "").strip() or subj
+			subj, content, attachments = _mime_to_preview(eq.get("content"))
 		except Exception:
-			pass
-		key = (eq.get("recipients") or "", msg[:80])
-		if key not in seen:
-			seen.add(key)
-			sent.append({
-				"name": eq["name"],
-				"subject": subj,
-				"recipients": eq.get("recipients") or app_doc.email_id or "",
-				"content": msg,
-				"creation": eq["creation"],
-				"delivery_status": eq.get("delivery_status") or "Queued",
-				"sent_or_received": "Sent",
-			})
+			subj, content, attachments = "", "<p><em>Preview unavailable for this message.</em></p>", []
+		# Frappe adds the attachments to the MIME only when it actually sends, so a
+		# queued message lists them as file ids in `attachments`; show those names too.
+		for name in _queued_attachment_names(eq.get("queued_attachments")):
+			if name not in attachments:
+				attachments.append(name)
+		sent.append({
+			"name": eq["name"],
+			"subject": subj or "Notification Email",
+			"recipients": eq.get("recipients") or app_doc.email_id or "",
+			"content": content,
+			"attachments": attachments,
+			"creation": eq["creation"],
+			"delivery_status": eq.get("delivery_status") or "Queued",
+			"sent_or_received": "Sent",
+		})
 
+	# Communications first so a clean HTML record wins over the queue row of the same send.
+	sent = _dedupe_emails([r for r in sent if "attachments" not in r] + [r for r in sent if "attachments" in r])
 	sent.sort(key=lambda x: str(x.get("creation") or ""), reverse=True)
 	return sent[:limit]
+
+
+def _stage_dates(applicant_id, employee=None):
+	"""When the candidate reached each pipeline step, from the records that already exist.
+	{step_id: datetime}. A step with no reliable record is left out, never guessed."""
+	from frappe.utils import get_datetime
+
+	out = {}
+	created = frappe.db.get_value("Job Applicant", applicant_id, "creation")
+	if created:
+		out["applied"] = created
+
+	def first(doctype, filters, field="creation", order="asc"):
+		rows = frappe.get_all(doctype, filters=filters, fields=[field], order_by=f"{field} {order}", limit=1)
+		return rows[0][field] if rows else None
+
+	def comment_date(prefix, order="asc"):
+		for c in frappe.get_all("Comment", filters={"reference_doctype": "Job Applicant", "reference_name": applicant_id},
+				fields=["content", "creation", "comment_type"], order_by=f"creation {order}"):
+			if c.comment_type in ("Comment", "Info") and html.unescape(c.content or "").strip().startswith(prefix):
+				return c.creation
+		return None
+
+	d = comment_date("Stage: Shortlisted") or comment_date("Shortlisted by HR.")
+	if d:
+		out["shortlisted"] = d
+	ivs = frappe.get_all("Interview", filters={"job_applicant": applicant_id, "docstatus": ["!=", 2]}, fields=["name", "creation"], order_by="creation asc")
+	if ivs:
+		out["interview_scheduled"] = ivs[0].creation
+		names = [i.name for i in ivs]
+		fb = [first("Interview Feedback", {"interview": ["in", names], "docstatus": ["!=", 2]}, order="desc")]
+		fb.append(first("Comment", {"reference_doctype": "Interview", "reference_name": ["in", names], "comment_type": "Comment", "content": ["like", "Feedback from %"]}, order="desc"))
+		fb = [x for x in fb if x]
+		if fb:
+			out["interview_completed"] = max(fb, key=get_datetime)
+	d = comment_date("Hiring Decision: SELECTED.", "desc")
+	if d:
+		out["selected"] = d
+	offers = frappe.get_all("Job Offer", filters={"job_applicant": applicant_id, "docstatus": ["!=", 2]}, fields=["name", "status", "modified"], order_by="creation desc")
+	if offers:
+		# The offer email is filed on the Job Offer when sent from Offer Letters, and on the candidate when sent from the profile.
+		sent = [first("Communication", {"reference_doctype": dt, "reference_name": ["in", names], "sent_or_received": "Sent", "subject": ["like", "Offer of Employment%"]})
+			for dt, names in (("Job Offer", [o.name for o in offers]), ("Job Applicant", [applicant_id]))]
+		sent = [x for x in sent if x]
+		if sent:
+			out["offer_sent"] = min(sent, key=get_datetime)
+		accepted = next((o for o in offers if o.status == "Accepted"), None)
+		if accepted:
+			out["offer_accepted"] = accepted.modified  # no history table: the offer's last change is when it was accepted
+	if employee:
+		d = frappe.db.get_value("Employee", employee, "creation")
+		if d:
+			out["hired"] = d
+	return out
+
+
+def _offer_letter_on_file(applicant_id):
+	"""Newest file attached to one of the candidate's Job Offers (the offer letter HR
+	created or sent before), or None. The candidate's resume is never an offer letter."""
+	offers = frappe.get_all("Job Offer", filters={"job_applicant": applicant_id}, pluck="name")
+	if not offers:
+		return None
+	files = frappe.get_all(
+		"File",
+		filters={"attached_to_doctype": "Job Offer", "attached_to_name": ["in", offers]},
+		fields=["file_url", "file_name"], order_by="creation desc", limit=1,
+	)
+	return files[0] if files else None
 
 
 @frappe.whitelist()
@@ -565,6 +769,7 @@ def shortlist_and_notify(applicant_id, notes=None):
 		doc.booking_token_expiry = None
 		if notes:
 			doc.add_comment("Comment", f"Shortlisted by HR. Notes: {notes}")
+		doc.add_comment("Info", "Stage: Shortlisted")  # dated record for the profile's progress bar, even when no note was typed
 		doc.save(ignore_permissions=True)
 		frappe.db.commit()
 
@@ -733,20 +938,9 @@ def book_slot(token, slot_datetime, interviewer=None):
 		# Send Confirmation Email
 		if doc.email_id:
 			try:
-				subject = f"Confirmed: Interview for {doc.job_title or 'Position'} — Standard Touch"
-				message = f"""
-				<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
-					<h2 style="color: #10b981; margin-top: 0;">✓ Interview Confirmed!</h2>
-					<p>Hi {doc.applicant_name},</p>
-					<p>Your interview for <strong>{doc.job_title or 'Position'}</strong> is confirmed for:</p>
-					<div style="background-color: #f1f5f9; padding: 16px; border-radius: 6px; margin: 20px 0; border-left: 4px solid #4f46e5;">
-						<p style="margin: 0; font-size: 16px; font-weight: bold; color: #1e293b;">📅 {formatted_time}</p>
-					</div>
-					<p>Our team will meet with you at the scheduled time. If you need to make any adjustments, please reply to this email.</p>
-					<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
-					<p style="font-size: 12px; color: #94a3b8;">Standard Touch HR Operations Team</p>
-				</div>
-				"""
+				role = frappe.db.get_value("Job Opening", doc.job_title, "job_title") or doc.job_title or "Position"
+				subject = f"Confirmed: Interview for {role} — Standard Touch"
+				message = _interview_confirmed_email_html(doc.applicant_name, role, slot_datetime)
 				frappe.sendmail(
 					recipients=[doc.email_id],
 					cc=get_hr_manager_emails(),
@@ -867,6 +1061,10 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 		if get_datetime(scheduled_time) < add_to_date(now_datetime(), minutes=-5):
 			return error_response("Interview time cannot be in the past.")
 
+		agenda = frappe.utils.strip_html(custom_notes or "").strip()
+		if len(agenda) > _MAX_AGENDA:
+			return error_response(f"The agenda is too long (maximum {_MAX_AGENDA} characters).")
+
 		doc = frappe.get_doc("Job Applicant", applicant_id)
 
 		# Determine Round Label
@@ -917,6 +1115,11 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 		interview_doc.flags.ignore_mandatory = True
 		interview_doc.insert(ignore_permissions=True)
 		
+		if agenda:
+			# The invite email carries the agenda, but the interviewer also needs it in the
+			# app (My Interviews, candidate profile, scorecard), so keep it on the Interview.
+			interview_doc.add_comment("Comment", _AGENDA_PREFIX + agenda)
+
 		# Log the round action
 		doc.add_comment("Comment", f"Scheduled {round_name} for {format_datetime(scheduled_time)} with {', '.join(interviewers)}")
 		doc.save(ignore_permissions=True)
@@ -950,15 +1153,7 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 				description += f"\n\nNotes/Agenda:\n{custom_notes.strip()}"
 			ics_content = generate_ics_content(subject, description, scheduled_time)
 
-			notes_block = ""
-			if custom_notes and custom_notes.strip():
-				clean_notes = frappe.utils.strip_html(custom_notes.strip()).replace("\n", "<br/>")
-				notes_block = f"""
-				<div style="background-color: #fef3c7; padding: 14px; border-radius: 6px; margin: 16px 0; border-left: 4px solid #f59e0b;">
-				  <p style="margin: 0; font-weight: bold; color: #92400e;">📝 Special Instructions / Agenda:</p>
-				  <p style="margin: 6px 0 0 0; color: #78350f;">{clean_notes}</p>
-				</div>
-				"""
+			role_title = (frappe.db.get_value("Job Opening", doc.job_title, "job_title") if doc.job_title else None) or doc.job_title or "open"
 
 			for emp, email in interviewer_emails.items():
 				token = feedback_token_map.get(emp, "")
@@ -970,24 +1165,11 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 				feedback_url = f"{site_url}/hr-ops?token={token}&interview={interview_doc.name}"
 				emp_name = frappe.db.get_value("Employee", emp, "employee_name") or emp
 
-				message = f"""
-				<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
-				  <h2 style="color: #4f46e5; margin-top: 0;">📅 Interview Assigned – {round_name}</h2>
-				  <p>Hi {emp_name},</p>
-				  <p>You have been assigned to conduct an interview with <strong>{doc.applicant_name}</strong> for the position of <strong>{doc.job_title or 'the open role'}</strong>.</p>
-				  <div style="background-color: #f1f5f9; padding: 16px; border-radius: 6px; margin: 20px 0; border-left: 4px solid #4f46e5;">
-				    <p style="margin: 0; font-weight: bold;">🕐 {format_datetime(scheduled_time)}</p>
-				  </div>
-				  {notes_block}
-				  <p>After the interview, please click the link below to submit your feedback:</p>
-				  <div style="text-align: center; margin: 24px 0;">
-				    <a href="{feedback_url}" style="background-color: #10b981; color: #ffffff; padding: 14px 28px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Submit Interview Feedback</a>
-				  </div>
-				  <p style="font-size: 12px; color: #94a3b8;">This feedback link is unique to you. Please do not share it. Your feedback will be recorded in the HR system under your name.</p>
-				  <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
-				  <p style="font-size: 12px; color: #94a3b8;">Standard Touch HR Operations Team</p>
-				</div>
-				"""
+				message = _interviewer_email_html(
+					emp_name, doc.applicant_name, role_title, round_name, scheduled_time, feedback_url,
+					agenda=frappe.utils.strip_html(custom_notes) if custom_notes else None,
+					candidate_email=doc.email_id, candidate_phone=doc.phone_number,
+				)
 
 				try:
 					frappe.sendmail(
@@ -1026,6 +1208,10 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 		if emails_sent:
 			plural = "interviewer" if emails_sent == 1 else "interviewers"
 			return success_response(message=f"{round_name} scheduled. Calendar invite sent to {emails_sent} {plural}.")
+		if interviewer_emails:
+			return success_response(
+				message=f"{round_name} scheduled, but the invite email could not be sent. Check the outgoing email settings and tell the interviewers yourself."
+			)
 		return success_response(
 			message=f"{round_name} scheduled. No calendar invite was sent: the selected interviewers have no email address on file."
 		)
@@ -1091,7 +1277,16 @@ def get_applicant_details(applicant_id):
 			"talent_pool_tag": doc.talent_pool_tag,
 			"interview_rating_summary": doc.interview_rating_summary,
 			"booked_slot_time": doc.booked_slot_time,
+			"benched_from_stage": doc.get("benched_from_stage"),
+			"reconsidered_from": doc.get("reconsidered_from"),
+			"signed_contract": doc.get("signed_contract"),
 		}
+		if is_staff:
+			applicant["offer_letter_file"] = _offer_letter_on_file(doc.name)
+			latest_offer = frappe.db.get_value(
+				"Job Offer", {"job_applicant": doc.name, "docstatus": ["!=", 2]}, ["name", "status"], as_dict=True, order_by="creation desc"
+			)
+			applicant["offer"] = {"name": latest_offer.name, "status": latest_offer.status} if latest_offer else None
 		if doc.status == "Rejected":
 			for c in frappe.get_all(
 				"Comment",
@@ -1106,12 +1301,15 @@ def get_applicant_details(applicant_id):
 			emp_name = frappe.db.get_value("Employee", {"personal_email": doc.email_id}, "name") or frappe.db.get_value("Employee", {"company_email": doc.email_id}, "name")
 			if emp_name:
 				applicant["employee"] = emp_name
+		if is_staff:
+			applicant["stage_dates"] = {k: str(v) for k, v in _stage_dates(doc.name, applicant.get("employee")).items()}
 
 		if not is_staff:
 			# Interviewers get the profile and CV only: no booking token, decisions,
 			# other interviewers' feedback or linked employee.
 			for k in ("booking_token", "booking_token_expiry", "talent_pool_tag", "interview_rating_summary",
-				"booked_slot_time", "rejection_reason", "employee", "pipeline_stage", "status", "stage"):
+				"booked_slot_time", "rejection_reason", "employee", "pipeline_stage", "status", "stage",
+				"benched_from_stage", "reconsidered_from", "signed_contract"):
 				applicant.pop(k, None)
 			applicant["read_only"] = True
 
@@ -1145,6 +1343,105 @@ def get_active_candidates(company=None):
 		return error_response("Error loading active candidates", e)
 
 
+_AGENDA_PREFIX = "Agenda: "
+_MAX_AGENDA = 2000
+
+
+def _interview_agendas(interview_names):
+	"""{interview name: agenda text} for the optional agenda/instructions HR entered when
+	scheduling. Stored as a Comment on the Interview (the Interview doctype has no field
+	for it); the newest one wins."""
+	if not interview_names:
+		return {}
+	rows = frappe.get_all(
+		"Comment",
+		filters={"reference_doctype": "Interview", "reference_name": ["in", list(interview_names)],
+			"comment_type": "Comment", "content": ["like", _AGENDA_PREFIX + "%"]},
+		fields=["reference_name", "content"], order_by="creation asc",
+	)
+	# Frappe stores comment text HTML-escaped ("&" -> "&amp;"); the UI renders plain text.
+	return {r.reference_name: html.unescape(r.content[len(_AGENDA_PREFIX):]).strip() for r in rows}
+
+
+def _fit_data_field(text, limit=140):
+	"""Shorten text for a 140-character Data field. Frappe measures the HTML-escaped value
+	("&" becomes "&amp;"), so shorten until the escaped text fits, not the raw text."""
+	if len(html.escape(text)) <= limit:
+		return text
+	cut = text
+	while cut and len(html.escape(cut)) > limit - 3:
+		cut = cut[:-1]
+	return cut.rstrip() + "..."
+
+
+def _clean_scorecard(scorecard):
+	"""Validate the optional technical / communication ratings. Returns {"tech_rating": n, ...}."""
+	if isinstance(scorecard, str):
+		try:
+			scorecard = json.loads(scorecard) if scorecard.strip() else {}
+		except ValueError:
+			raise ValueError("The scorecard could not be read.")
+	if not isinstance(scorecard, dict):
+		return {}
+	out = {}
+	for key in ("tech_rating", "comm_rating"):
+		raw = scorecard.get(key)
+		if raw in (None, "", 0, "0"):
+			continue
+		try:
+			if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+				raise ValueError
+			val = int(raw)
+		except (TypeError, ValueError):
+			raise ValueError("Technical and communication ratings must be whole numbers from 1 to 5.")
+		if not 1 <= val <= 5:
+			raise ValueError("Technical and communication ratings must be whole numbers from 1 to 5.")
+		out[key] = val
+	return out
+
+
+def _parse_feedback_comment(content, creation=None):
+	"""Parse a feedback Comment into fields, or None if it is not one.
+
+	"Feedback from X: Rating 4/5 | Pass | [Tech 4/5 | Comm 3/5 |] notes [| Conflict explained: ...]"
+	Older comments have no Tech/Comm segments. Free-text notes come last, so a "|" inside
+	them is kept."""
+	import re
+	if not (content or "").startswith("Feedback from "):
+		return None
+	content = html.unescape(content)  # comments are stored HTML-escaped
+	head, sep, rest = content.partition(":")
+	if not sep:
+		return None
+	parts = [p.strip() for p in rest.split("|")]
+	if len(parts) < 3:
+		return None
+	m = re.search(r"([1-5])/5", parts[0])
+	scores, i = {}, 2
+	while i < len(parts):
+		sm = re.fullmatch(r"(Tech|Comm)\s+([1-5])/5", parts[i])
+		if not sm:
+			break
+		scores["tech_rating" if sm.group(1) == "Tech" else "comm_rating"] = int(sm.group(2))
+		i += 1
+	notes = " | ".join(parts[i:]).strip()
+	conflict = ""
+	if " | Conflict explained: " in notes:
+		notes, conflict = notes.split(" | Conflict explained: ", 1)
+	rating = f"{m.group(1)}/5" if m else parts[0]
+	return {
+		"interviewer": head.replace("Feedback from ", "").strip(),
+		"rating": rating,
+		"result": parts[1],
+		"tech_rating": scores.get("tech_rating"),
+		"comm_rating": scores.get("comm_rating"),
+		"notes": notes.strip(),
+		"conflict_explanation": conflict.strip(),
+		"feedback": f"{parts[0]} - {notes.strip()}",
+		"creation": creation,
+	}
+
+
 @frappe.whitelist()
 def get_applicant_interviews(applicant_id):
 	"""Fetches all scheduled interviews for a specific applicant."""
@@ -1157,9 +1454,12 @@ def get_applicant_interviews(applicant_id):
 
 		# RT3-06: feedback is staff-only; an assigned interviewer sees just their own interviews.
 		from st_automation.api.guard import MODULE_ROLES
-		if not set(frappe.get_roles()) & MODULE_ROLES["recruitment"]:
+		is_staff = bool(set(frappe.get_roles()) & MODULE_ROLES["recruitment"])
+		if not is_staff:
 			mine = set(frappe.get_all("Interview Detail", filters={"interviewer": frappe.session.user}, pluck="parent"))
 			interviews = [i for i in interviews if i.name in mine]
+		agendas = _interview_agendas([i.name for i in interviews])
+		my_employee = frappe.db.get_value("Employee", {"user_id": frappe.session.user}, "name")
 
 		# For each interview, we can find the assigned interviewers from Interview Detail
 		for iv in interviews:
@@ -1182,22 +1482,17 @@ def get_applicant_interviews(applicant_id):
 				fields=["content", "creation"]
 			)
 			for c in comments:
-				if c.content.startswith("Feedback from "):
-					# Parse "Feedback from EMP-1001: Rating 4/5 | Pass | good"
-					parts = c.content.split(":", 1)
-					if len(parts) == 2:
-						interviewer = parts[0].replace("Feedback from ", "").strip()
-						details = parts[1].split("|")
-						if len(details) >= 3:
-							rating = details[0].strip()
-							result = details[1].strip()
-							fb_text = "|".join(details[2:]).strip()
-							iv["feedbacks"].append({
-								"interviewer": interviewer,
-								"result": result,
-								"feedback": f"{rating} - {fb_text}",
-								"creation": c.creation
-							})
+				fb = _parse_feedback_comment(c.content, c.creation)
+				if fb:
+					iv["feedbacks"].append(fb)
+			if not is_staff:
+				# An interviewer sees only their own feedback, not other interviewers'. Feedback
+				# from the emailed link is stored under the Employee id, not the user id.
+				me = {frappe.session.user, my_employee}
+				iv["feedbacks"] = [f for f in iv["feedbacks"] if f["interviewer"] in me]
+			for fb in iv["feedbacks"]:
+				fb["interviewer_name"] = frappe.db.get_value("User", fb["interviewer"], "full_name") or frappe.db.get_value("Employee", fb["interviewer"], "employee_name") or fb["interviewer"]
+			iv["agenda"] = agendas.get(iv.name, "")
 
 
 		# Sort by scheduled_on descending (before combining it with from_time below)
@@ -1343,6 +1638,7 @@ def get_my_interviews():
 				limit=50
 			)
 
+		agendas = _interview_agendas([i.name for i in interviews])
 		results = []
 		for item in interviews:
 			app_name = ""
@@ -1371,7 +1667,8 @@ def get_my_interviews():
 				"status": item.status,
 				"resume_attachment": resume_url,
 				"email": email,
-				"phone": phone
+				"phone": phone,
+				"agenda": agendas.get(item.name, ""),
 			})
 
 		return success_response({"interviews": results})
@@ -1426,6 +1723,10 @@ def submit_interview_feedback(interview_id, rating, recommendation, comments, sc
 		rating = rating_val
 		if recommendation not in FEEDBACK_RECOMMENDATIONS:
 			return error_response("Please choose a valid hiring recommendation.")
+		try:
+			scores = _clean_scorecard(scorecard)
+		except ValueError as ve:
+			return error_response(str(ve))
 		comments = (comments or "").strip()
 		if not comments:
 			return error_response("Please add a short comment explaining your rating.")
@@ -1479,7 +1780,10 @@ def submit_interview_feedback(interview_id, rating, recommendation, comments, sc
 			if app_doc.status in ("Open", "Replied"):
 				app_doc.status = "Replied"
 			submitter = matched_employee if token else frappe.session.user
-			summary = f"[{submitter}] Rating: {rating}/5 | Rec: {recommendation} | Notes: {comments}"
+			score_text = "".join(
+				f" | {label}: {scores[k]}/5" for k, label in (("tech_rating", "Tech"), ("comm_rating", "Comm")) if k in scores
+			)
+			summary = f"[{submitter}] Rating: {rating}/5 | Rec: {recommendation}{score_text} | Notes: {comments}"
 			if has_conflict:
 				summary += f" | Conflict explained: {conflict_explanation}"
 			# `interview_rating_summary` is a Data field capped at 140 chars —
@@ -1488,17 +1792,22 @@ def submit_interview_feedback(interview_id, rating, recommendation, comments, sc
 			# submitter, confusingly, as "Invalid Link" by the public feedback
 			# page's generic error handler). The full, untruncated text still
 			# goes into the comment below, which has no such length limit.
-			app_doc.interview_rating_summary = summary[:137] + "..." if len(summary) > 140 else summary
+			app_doc.interview_rating_summary = _fit_data_field(summary)
 			app_doc.add_comment("Comment", f"Interview Feedback: {summary}")
 			app_doc.save(ignore_permissions=True)
 
 		# Add a comment directly to the Interview document so we can retrieve it
 		submitter_name = matched_employee if token else frappe.session.user
-		interview.add_comment("Comment", f"Feedback from {submitter_name}: Rating {rating}/5 | {recommendation} | {comments}" + (f" | Conflict explained: {conflict_explanation}" if has_conflict else ""))
+		score_segments = "".join(
+			f" | {label} {scores[k]}/5" for k, label in (("tech_rating", "Tech"), ("comm_rating", "Comm")) if k in scores
+		)
+		interview.add_comment("Comment", f"Feedback from {submitter_name}: Rating {rating}/5 | {recommendation}{score_segments} | {comments}" + (f" | Conflict explained: {conflict_explanation}" if has_conflict else ""))
 
 		frappe.db.commit()
 		return success_response(message="Feedback submitted successfully!")
 	except Exception as e:
+		# The interview was already marked Cleared above; do not keep that without the feedback.
+		frappe.db.rollback()
 		return error_response(f"Error submitting feedback: {str(e)}", e)
 
 
@@ -1559,17 +1868,122 @@ def _resolve_department(department, company):
 		return None
 
 
+def _stage_label(doc):
+	"""Readable pipeline stage of a candidate, for remembering where they were benched from.
+	Uses the same derivation as the Kanban board so "back to <stage>" matches what HR saw."""
+	from st_automation.api.pipeline_stage import ACTIVE_STAGES
+	labels = dict(ACTIVE_STAGES)
+	stage_id = _derived_stage(doc.name)
+	if stage_id in labels:
+		return labels[stage_id]
+	return {"Open": "Applied", "Accepted": "Selected"}.get(doc.status, "Shortlisted")
+
+
+def _status_for_stage_label(label, fallback_status):
+	"""Job Applicant.status that reproduces a pipeline stage label."""
+	if label == "Applied":
+		return "Open"
+	if label in ("Selected", "Offer Sent", "Hired"):
+		return "Accepted"
+	if label in ("Shortlisted", "Interview Scheduled", "Interview Completed"):
+		return "Replied"
+	return fallback_status
+
+
+# (comment prefix, stage the note belongs to, label). The prefix is what the actions above write.
+_NOTE_PREFIXES = (
+	("Shortlisted by HR.", "Shortlisted", "Shortlisted"),
+	("Hiring Decision: SELECTED.", "Selected", "Selected"),
+	("Hiring Decision: ON BENCH / TALENT POOL.", "Talent Pool / Bench", "Moved to Talent Pool / Bench"),
+	("Reconsidered from Talent Pool / Bench", "Reconsidered", "Reconsidered"),
+	("Created from benched application", "Applied", "Created from an earlier application"),
+	("Hiring Decision: REJECTED.", "Rejected", "Rejected"),
+)
+
+
+def _parse_note_comment(content):
+	"""Turn an HR action comment on a Job Applicant into {stage, label, note}, or None for
+	any other comment (system chatter, interview logs, feedback)."""
+	text = html.unescape(content or "").strip()
+	for prefix, stage, label in _NOTE_PREFIXES:
+		if text.startswith(prefix):
+			note = text[len(prefix):].strip()
+			# Only the actions that write a lead-in word get it removed; a free-text note that
+			# happens to start with "Notes:" on another action is kept as typed.
+			lead = {"Shortlisted": "Notes:", "Rejected": "Reason:"}.get(stage)
+			if lead and note.startswith(lead):
+				note = note[len(lead):].strip()
+			if stage == "Rejected" and note == "Not specified":
+				note = ""
+			if stage == "Reconsidered":
+				import re
+				# "... back to <stage>. <note>"  |  "... for a new role. Copy <id> created in Applied. <note>"
+				m = re.match(r"\s*(?:back to (?P<back>[^.]+)\.|for a new role\.(?: Copy \S+ created in Applied\.)?)\s*(?P<note>.*)$", note, re.S)
+				if m:
+					note = m.group("note").strip()
+					if m.group("back"):
+						label = f"Reconsidered: back to {m.group('back').strip()}"
+					else:
+						label = "Reconsidered for a new role"
+				else:
+					note = note.split("for a new role.", 1)[1].strip() if "for a new role." in note else ""
+			elif stage == "Applied":
+				# "Created from benched application <id> (reconsidered for a new role). <note>"
+				note = note.split(").", 1)[1].strip() if ")." in note else ""
+			return {"stage": stage, "label": label, "note": note}
+	return None
+
+
 @frappe.whitelist()
-def record_decision(applicant_id, decision, notes=None, salary_offered=None, designation=None, email_subject=None, email_body=None):
+def get_applicant_notes(applicant_id):
+	"""Stage-wise notes and decisions for a candidate (HR staff only): the intake note plus
+	every note HR typed in the shortlist / select / bench / reconsider / reject dialogs,
+	oldest first, each with who wrote it and when."""
+	try:
+		if not frappe.db.exists("Job Applicant", applicant_id):
+			return error_response(f"Applicant {applicant_id} does not exist.")
+		from st_automation.api.guard import MODULE_ROLES
+		if not set(frappe.get_roles()) & MODULE_ROLES["recruitment"]:
+			return error_response("You do not have permission to view candidate notes.")
+
+		def person(user):
+			return (frappe.db.get_value("User", user, "full_name") if user else None) or user or ""
+
+		entries = []
+		app = frappe.db.get_value("Job Applicant", applicant_id, ["notes", "owner", "creation"], as_dict=True)
+		if app and (app.notes or "").strip():
+			entries.append({"stage": "Applied", "label": "Application note", "note": html.unescape(frappe.utils.strip_html(app.notes)).strip(),
+				"by": "Candidate" if app.owner in (None, "Guest") else person(app.owner), "at": app.creation})
+		comments = frappe.get_all(
+			"Comment",
+			filters={"reference_doctype": "Job Applicant", "reference_name": applicant_id, "comment_type": "Comment"},
+			fields=["content", "comment_by", "owner", "creation"], order_by="creation asc",
+		)
+		for c in comments:
+			parsed = _parse_note_comment(c.content)
+			if parsed:
+				parsed.update({"by": person(c.comment_by or c.owner), "at": c.creation})
+				entries.append(parsed)
+		return success_response(entries)
+	except Exception as e:
+		return error_response(f"Error loading notes: {str(e)}", e)
+
+
+@frappe.whitelist()
+def record_decision(applicant_id, decision, notes=None, salary_offered=None, designation=None, email_subject=None, email_body=None, job_opening=None):
 	"""
 	1-Click Decision Engine:
 	- Select: moves to Selected, creates draft Job Offer
 	- Bench: tags as Talent Pool / Bench
 	- Reject: moves to Rejected, sends polite rejection email
+	- Reconsider: a benched candidate goes back to the stage they were benched from
+	- ReconsiderNew: a benched candidate keeps their old record untouched; a copy starts in Applied for `job_opening`
 	"""
 	try:
 		if not frappe.db.exists("Job Applicant", applicant_id):
 			return error_response(f"Applicant {applicant_id} does not exist.")
+		if decision in ("Bench", "Reconsider", "ReconsiderNew"):
+			ensure_custom_fields_exist()
 
 		doc = frappe.get_doc("Job Applicant", applicant_id)
 		email_info = None
@@ -1626,6 +2040,9 @@ def record_decision(applicant_id, decision, notes=None, salary_offered=None, des
 			message = f"{doc.applicant_name} marked as SELECTED and Job Offer drafted!"
 
 		elif decision == "Bench":
+			if doc.status != "Hold":  # benching twice must not overwrite where they came from
+				doc.benched_from_stage = _stage_label(doc)
+				doc.benched_from_status = _status_for_stage_label(doc.benched_from_stage, doc.status)
 			doc.status = "Hold"
 			doc.talent_pool_tag = "On Bench"
 			doc.add_comment("Comment", f"Hiring Decision: ON BENCH / TALENT POOL. {notes or ''}")
@@ -1660,25 +2077,58 @@ def record_decision(applicant_id, decision, notes=None, salary_offered=None, des
 			message = f"{doc.applicant_name} moved to Talent Pool / Bench and notified."
 
 		elif decision == "Reconsider":
-			# Completes the loop for benched candidates: brings them back into
-			# the active decision pipeline (same stage as "Replied", where the
-			# full Select/Bench/Reject decision set is available) instead of
-			# leaving them stuck on the bench forever with no way forward.
-			# "Replied" (not "Interview Completed") is the actual valid Job
-			# Applicant status value — confirmed both by the field's own
-			# validation error and by `submit_interview_feedback` (line 687
-			# above) already using "Replied" for this exact same transition.
-			# `talent_pool_tag` is a constrained Select too (options defined
-			# in setup.py: "", Shortlisted, On Bench, Future Pipeline,
-			# Rejected) — "Reconsidered" isn't one of them either. Clearing
-			# it back to blank is both valid and semantically right: once
-			# pulled out of the bench and back into active decision-making,
-			# they're no longer in a talent-pool state this field describes.
-			doc.status = "Replied"
-			doc.talent_pool_tag = ""
-			doc.add_comment("Comment", f"Reconsidered from Talent Pool / Bench for a new role. {notes or ''}")
+			# Back to the stage they were benched from. Interviews, feedback and offers were never
+			# touched by benching, so restoring the status restores the derived stage too.
+			if doc.status != "Hold":
+				return error_response("Only candidates on the bench can be reconsidered.")
+			back_status = doc.get("benched_from_status") or "Replied"  # older benched records have no memory: shortlisted
+			if back_status not in ("Open", "Replied", "Accepted"):
+				back_status = "Replied"
+			back_stage = doc.get("benched_from_stage") or "Shortlisted"
+			doc.status = back_status
+			# Select sets this tag; every other stage has none.
+			doc.talent_pool_tag = "Shortlisted" if back_status == "Accepted" else ""
+			doc.benched_from_status = ""
+			doc.benched_from_stage = ""
+			doc.add_comment("Comment", f"Reconsidered from Talent Pool / Bench back to {back_stage}. {notes or ''}")
 			doc.save(ignore_permissions=True)
-			message = f"{doc.applicant_name} moved back into the active pipeline for a new decision."
+			message = f"{doc.applicant_name} moved back to {back_stage}."
+
+		elif decision == "ReconsiderNew":
+			if doc.status != "Hold":
+				return error_response("Only candidates on the bench can be reconsidered.")
+			if not job_opening or not frappe.db.exists("Job Opening", job_opening):
+				return error_response("Please choose the job opening for the new application.")
+			opening_status = frappe.db.get_value("Job Opening", job_opening, "status")
+			if opening_status == "Closed":
+				return error_response("That job opening is closed. Please choose an open one.")
+			clash = frappe.db.exists("Job Applicant", {
+				"email_id": doc.email_id, "job_title": job_opening, "status": ["not in", ["Rejected", "Hold"]],
+			})
+			if clash:
+				return error_response(f"This candidate already has an active application for that opening ({clash}).")
+			new = frappe.copy_doc(doc)
+			new.status = "Open"
+			new.job_title = job_opening
+			new.talent_pool_tag = ""
+			new.interview_rating_summary = ""
+			new.booking_token = None
+			new.booking_token_expiry = None
+			new.booked_slot_time = None
+			new.benched_from_status = ""
+			new.benched_from_stage = ""
+			new.reconsidered_from = doc.name
+			new.insert(ignore_permissions=True)
+			opening_label = (frappe.db.get_value("Job Opening", job_opening, "job_title") or job_opening).replace(").", ") ")
+			new.add_comment("Comment", f"Created from benched application {doc.name} (reconsidered for a new role: {opening_label}). {notes or ''}")
+			# The old record stays on the bench with its pipeline, interviews and notes untouched.
+			doc.add_comment("Comment", f"Reconsidered from Talent Pool / Bench for a new role. Copy {new.name} created in Applied. {notes or ''}")
+			message = f"{doc.applicant_name} reconsidered for {opening_label}: a new application {new.name} was created in Applied. The earlier application stays on the bench."
+			frappe.db.commit()
+			return success_response({
+				"applicant_id": applicant_id, "decision": decision, "status": doc.status,
+				"new_applicant_id": new.name, "email": None,
+			}, message=message)
 
 		elif decision == "Reject":
 			doc.status = "Rejected"
@@ -1977,8 +2427,7 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 			offer_name_existing = frappe.db.get_value("Job Offer", {"job_applicant": applicant_id})
 			if offer_name_existing:
 				file_url = frappe.db.get_value("File", {"attached_to_doctype": "Job Offer", "attached_to_name": offer_name_existing}, "file_url")
-			if not file_url:
-				file_url = frappe.db.get_value("Job Applicant", applicant_id, "resume_attachment")
+			# Never fall back to the candidate's resume: it is not an offer letter.
 
 		if not file_url:
 			return error_response("Please upload or select an offer letter file before sending.")
@@ -2023,10 +2472,25 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 		attachments = [{"fid": file_name}]
 		# Also link the file to this Job Offer so it shows up on the
 		# document itself, not just buried in the sent email.
-		frappe.db.set_value("File", file_name, {
-			"attached_to_doctype": "Job Offer",
-			"attached_to_name": offer.name,
-		})
+		# Identical file content is stored once, so this File row may already belong to
+		# another record (e.g. a candidate's resume). Never move it: deleting the offer
+		# later would take that record's file with it. Give the offer its own row instead.
+		fdoc = frappe.db.get_value("File", file_name, ["attached_to_doctype", "attached_to_name", "file_url", "file_name", "is_private"], as_dict=True)
+		if not fdoc.attached_to_name:
+			frappe.db.set_value("File", file_name, {"attached_to_doctype": "Job Offer", "attached_to_name": offer.name})
+		elif (fdoc.attached_to_doctype, fdoc.attached_to_name) != ("Job Offer", offer.name):
+			frappe.get_doc({
+				"doctype": "File", "file_url": fdoc.file_url, "file_name": fdoc.file_name, "is_private": fdoc.is_private,
+				"attached_to_doctype": "Job Offer", "attached_to_name": offer.name,
+			}).insert(ignore_permissions=True)
+
+		# HRMS keeps a draft Job Offer at status "Draft" whatever is set on it, and the
+		# pipeline only counts an offer as sent once it is out of Draft. Submit it first,
+		# as HR would before sending, so "Offer Sent" is reached after the email goes.
+		if offer.docstatus == 0:
+			offer.flags.ignore_permissions = True
+			offer.flags.ignore_mandatory = True
+			offer.submit()
 
 		role_label = offer.designation or app_doc.job_title or "this role"
 		email_subject = subject.strip() if (subject and subject.strip()) else f"Offer of Employment — {role_label} at Standard Touch"
@@ -2053,6 +2517,13 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 			</div>
 			"""
 
+		# A double click (or a second tab) must not email the candidate twice.
+		if frappe.db.exists("Email Queue", {
+			"reference_doctype": "Job Offer", "reference_name": offer.name,
+			"creation": [">", add_to_date(now_datetime(), seconds=-15)],
+		}):
+			return error_response("An offer email for this candidate was sent a few seconds ago. Check the Emails Sent list before sending again.")
+
 		frappe.sendmail(
 			recipients=[app_doc.email_id],
 			cc=get_hr_manager_emails(),
@@ -2064,13 +2535,14 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 			now=True,
 		)
 
-		offer.status = "Awaiting Response"
-		offer.flags.ignore_permissions = True
-		offer.save(ignore_permissions=True)
+		# db_set skips validation: the email is already queued, so a missing field on the
+		# offer (e.g. an empty designation) must not turn a sent email into an error.
+		offer.db_set("status", "Awaiting Response")
 
-		# Log Communication record on both Job Applicant and Job Offer so it appears
-		# in Sent Emails history and updates Job Offer comm_state to "sent".
-		for ref_dt, ref_dn in [("Job Applicant", app_doc.name), ("Job Offer", offer.name)]:
+		# One Communication on the Job Applicant keeps the sent email in the history
+		# after Frappe purges the Email Queue. (It used to log a second one on the Job
+		# Offer too, which showed the same offer three times with the queue row.)
+		for ref_dt, ref_dn in [("Job Applicant", app_doc.name)]:
 			try:
 				frappe.get_doc({
 					"doctype": "Communication",
@@ -2098,8 +2570,229 @@ def send_offer_letter(applicant_id, file_url=None, subject=None, message=None):
 		return error_response(f"Error sending offer letter: {str(e)}", e)
 
 
+ONBOARD_ROLES = {"System Manager", "HR Manager", "HR User", "Payroll Manager"}
+CONTRACT_EXT = (".pdf", ".doc", ".docx", ".png", ".jpg", ".jpeg")
+
+
+def _accepted_offer(applicant_id):
+	"""Name of the candidate's accepted, non-cancelled Job Offer, or None."""
+	return frappe.db.get_value(
+		"Job Offer", {"job_applicant": applicant_id, "status": "Accepted", "docstatus": ["!=", 2]}, "name", order_by="creation desc"
+	)
+
+
+def onboarding_flags(assign_leaves=1, create_user=1, assign_department=1, leave_policy=None):
+	"""The three optional onboarding steps; all on unless the caller turns them off."""
+	return {
+		"assign_leaves": bool(frappe.utils.cint(assign_leaves)),
+		"create_user": bool(frappe.utils.cint(create_user)),
+		"assign_department": bool(frappe.utils.cint(assign_department)),
+		"leave_policy": (leave_policy or "").strip() or None,
+	}
+
+
+def _leave_policies():
+	"""Submitted leave policies, newest first. Newest is the default: older ones are last year's."""
+	return frappe.get_all("Leave Policy", filters={"docstatus": 1}, pluck="name", order_by="creation desc")
+
+
+def _opening_department(job_opening):
+	if not job_opening or not frappe.db.exists("Job Opening", job_opening):
+		return None
+	dept = frappe.db.get_value("Job Opening", job_opening, "department")
+	return dept if dept and frappe.db.exists("Department", dept) else None
+
+
 @frappe.whitelist()
-def onboard_candidate(applicant_id):
+def get_onboarding_options(applicant_id=None, offer_name=None):
+	"""What the onboarding dialog needs: the department the job opening implies, the leave policies, and whether a user already exists."""
+	frappe.only_for(ONBOARD_ROLES | {"Administrator"})
+	if not applicant_id and offer_name:
+		applicant_id = frappe.db.get_value("Job Offer", offer_name, "job_applicant")
+	if not applicant_id or not frappe.db.exists("Job Applicant", applicant_id):
+		return error_response("Candidate not found.")
+	a = frappe.db.get_value("Job Applicant", applicant_id, ["email_id", "job_title"], as_dict=True)
+	policies = _leave_policies()
+	return success_response({
+		"department": _opening_department(a.job_title),
+		"leave_policies": policies,
+		"default_leave_policy": policies[0] if policies else None,
+		"user_exists": bool(a.email_id and frappe.db.exists("User", a.email_id)),
+		"email": a.email_id,
+	})
+
+
+def _assign_leaves(emp, leave_policy):
+	"""Create and submit a Leave Policy Assignment. Returns a warning string or None."""
+	policies = _leave_policies()
+	policy = leave_policy or (policies[0] if policies else None)
+	if not policy:
+		return "No leave policy exists, so no leaves were assigned."
+	if policy not in policies:
+		return f"Leave policy {policy} is not available, so no leaves were assigned."
+	period = frappe.db.get_value(
+		"Leave Period",
+		{"is_active": 1, "company": emp.company, "from_date": ["<=", emp.date_of_joining], "to_date": [">=", emp.date_of_joining]},
+		"name",
+	)
+	lpa = frappe.new_doc("Leave Policy Assignment")
+	lpa.employee = emp.name
+	lpa.company = emp.company
+	lpa.leave_policy = policy
+	if period:
+		lpa.assignment_based_on = "Leave Period"
+		lpa.leave_period = period
+		lpa.effective_from, lpa.effective_to = frappe.db.get_value("Leave Period", period, ["from_date", "to_date"])
+	else:
+		# Same window HRMS picks when there is no period: from joining date for a year.
+		lpa.effective_from = emp.date_of_joining
+		lpa.effective_to = frappe.utils.get_last_day(frappe.utils.add_months(emp.date_of_joining, 12))
+	lpa.insert(ignore_permissions=True)
+	lpa.submit()
+	return None
+
+
+def _create_user(emp):
+	"""Create (or reuse) the login User for the employee and link it. Returns a warning string or None."""
+	email = emp.company_email or emp.personal_email
+	if not email:
+		return "The candidate has no email address, so no user was created."
+	new_user = None
+	if frappe.db.exists("User", email):
+		taken = frappe.db.get_value("Employee", {"user_id": email, "name": ["!=", emp.name]}, "name")
+		if taken:
+			return f"User {email} already belongs to employee {taken}, so it was not linked."
+		user_name = email
+	else:
+		user = frappe.get_doc({
+			"doctype": "User", "email": email, "first_name": emp.first_name, "last_name": emp.last_name,
+			"send_welcome_email": 0, "enabled": 1, "user_type": "System User",
+		})
+		user.flags.ignore_permissions = True
+		user.insert(ignore_permissions=True)
+		user_name = user.name
+		new_user = user
+	# A direct write: a full save re-runs HRMS onboarding validation that can reject an employee that was just created.
+	frappe.db.set_value("Employee", emp.name, "user_id", user_name)
+	emp.user_id = user_name
+	if new_user:
+		# ERPNext drops the Employee role from a user no employee points to yet, so add it after linking.
+		new_user.add_roles("Employee")
+	return None
+
+
+def _apply_onboarding_steps(emp, flags):
+	"""Optional steps run after the employee exists. One failing never undoes the employee: each reports a warning."""
+	warnings = []
+	for enabled, step, label in ((flags["create_user"], lambda: _create_user(emp), "User"),
+		(flags["assign_leaves"], lambda: _assign_leaves(emp, flags["leave_policy"]), "Leaves")):
+		if not enabled:
+			continue
+		try:
+			warn = step()
+		except Exception as e:
+			frappe.db.rollback()
+			frappe.log_error(title="st_automation onboarding", message=f"{label} step failed for {emp.name}: {e}")
+			warn = f"{label} step failed: {str(e)[:140]}"
+		if warn:
+			warnings.append(warn)
+		else:
+			frappe.db.commit()
+	return warnings
+
+
+def _contract_file_problem(applicant_id, file_url):
+	"""Why this file cannot be the signed contract of this candidate, or None when it can."""
+	if not file_url or not str(file_url).startswith(("/files/", "/private/files/")) or not str(file_url).lower().endswith(CONTRACT_EXT):
+		return "Please upload a PDF, Word document or image."
+	# Identical content is stored once, so several File rows can share one url: any row of this candidate's, or an unattached one, will do.
+	rows = frappe.get_all("File", filters={"file_url": file_url}, fields=["attached_to_doctype", "attached_to_name"])
+	if not any(not r.attached_to_name or (r.attached_to_doctype, r.attached_to_name) == ("Job Applicant", applicant_id) for r in rows):
+		return "That file does not exist or belongs to another record."
+	return None
+
+
+def _save_signed_contract(applicant_id, file_url):
+	if not frappe.db.has_column("Job Applicant", "signed_contract"):
+		ensure_custom_fields_exist()  # created by migrate; self-heal if it has not run yet
+	frappe.db.set_value("Job Applicant", applicant_id, "signed_contract", file_url)
+
+
+@frappe.whitelist()
+def attach_signed_contract(applicant_id, file_url):
+	"""Attach the signed contract (optional) once the candidate's offer is accepted."""
+	try:
+		frappe.only_for(ONBOARD_ROLES | {"Administrator"})
+		if not frappe.db.exists("Job Applicant", applicant_id):
+			return error_response("Candidate not found.")
+		if not _accepted_offer(applicant_id):
+			return error_response("The signed contract can be added once the candidate has accepted an offer.")
+		problem = _contract_file_problem(applicant_id, file_url)
+		if problem:
+			return error_response(problem)
+		_save_signed_contract(applicant_id, file_url)
+		frappe.db.commit()
+		return success_response({"signed_contract": file_url}, message="Signed contract saved.")
+	except frappe.PermissionError:
+		raise
+	except Exception as e:
+		return error_response("Error saving the signed contract", e)
+
+
+@frappe.whitelist()
+def accept_offer(offer_name, file_url=None):
+	"""The candidate accepted the offer. Marks it Accepted and, if HR has the signed contract, keeps it, in one step.
+	A bad file stops the whole thing, so an offer is never accepted with a contract that was silently dropped."""
+	try:
+		frappe.only_for(ONBOARD_ROLES | {"Administrator"})
+		if not frappe.db.exists("Job Offer", offer_name):
+			return error_response("Offer not found.")
+		offer = frappe.get_doc("Job Offer", offer_name)
+		applicant_id = offer.job_applicant
+		if offer.status == "Accepted":
+			return error_response("This offer is already accepted.")
+		if offer.status == "Rejected":
+			return error_response("This offer was declined. If the candidate changed their mind, set it back to Awaiting Response first, then accept it.")
+		if offer.docstatus != 1:
+			return error_response("This offer is still a draft. Send it first.")
+		if not applicant_id or not frappe.db.exists("Job Applicant", applicant_id):
+			return error_response("The offer is not linked to a candidate.")
+		if file_url:
+			problem = _contract_file_problem(applicant_id, file_url)
+			if problem:
+				return error_response(problem)
+		offer.status = "Accepted"
+		offer.flags.ignore_permissions = True
+		offer.save(ignore_permissions=True)
+		if file_url:
+			_save_signed_contract(applicant_id, file_url)
+		frappe.db.commit()
+		msg = "Offer marked as accepted" + (" and the signed contract was saved." if file_url else ".")
+		return success_response({"offer_name": offer_name, "status": "Accepted", "signed_contract": file_url or None}, message=msg)
+	except frappe.PermissionError:
+		raise
+	except Exception as e:
+		frappe.db.rollback()
+		return error_response("Error accepting the offer", e)
+
+
+@frappe.whitelist()
+def remove_signed_contract(applicant_id):
+	try:
+		frappe.only_for(ONBOARD_ROLES | {"Administrator"})
+		if not frappe.db.exists("Job Applicant", applicant_id):
+			return error_response("Candidate not found.")
+		frappe.db.set_value("Job Applicant", applicant_id, "signed_contract", None)
+		frappe.db.commit()
+		return success_response(message="Signed contract removed.")
+	except frappe.PermissionError:
+		raise
+	except Exception as e:
+		return error_response("Error removing the signed contract", e)
+
+
+@frappe.whitelist()
+def onboard_candidate(applicant_id, assign_leaves=1, create_user=1, assign_department=1, leave_policy=None):
 	"""Converts a Job Applicant into an Employee record in ERPNext."""
 	roles = frappe.get_roles(frappe.session.user)
 	if frappe.session.user != "Administrator" and not set(roles) & {"System Manager", "HR Manager", "HR User", "Payroll Manager"}:
@@ -2132,6 +2825,11 @@ def onboard_candidate(applicant_id):
 				"already_existed": True
 			}, message=f"Candidate is already onboarded as Employee {existing}!")
 
+		# Hiring follows an accepted offer.
+		if not _accepted_offer(applicant_id):
+			return error_response("Onboarding is available once the candidate has accepted an offer (the Offer Accepted stage).")
+		flags = onboarding_flags(assign_leaves, create_user, assign_department, leave_policy)
+
 		# Create Employee
 		emp = frappe.new_doc("Employee")
 		candidate_name = (app_doc.applicant_name or "Employee").strip()
@@ -2146,6 +2844,8 @@ def onboard_candidate(applicant_id):
 		emp.date_of_joining = nowdate()
 
 		emp.designation = _resolve_designation(app_doc.job_title)
+		if flags["assign_department"]:
+			emp.department = _opening_department(app_doc.job_title)
 
 		emp.company = _get_default_company()
 		emp.job_applicant = applicant_id
@@ -2169,10 +2869,15 @@ def onboard_candidate(applicant_id):
 		app_doc.save(ignore_permissions=True)
 		frappe.db.commit()
 
+		warnings = _apply_onboarding_steps(emp, flags)
+		message = f"Successfully onboarded {app_doc.applicant_name} as Employee {emp.name} in ERPNext!"
+		if warnings:
+			message += " Note: " + " ".join(warnings)
 		return success_response({
 			"employee": emp.name,
-			"applicant_id": applicant_id
-		}, message=f"Successfully onboarded {app_doc.applicant_name} as Employee {emp.name} in ERPNext!")
+			"applicant_id": applicant_id,
+			"warnings": warnings,
+		}, message=message)
 	except Exception as e:
 		return error_response(f"Failed to onboard candidate: {str(e)}", e)
 
@@ -2247,6 +2952,8 @@ def submit_job_application(job_title, applicant_name, email_id, phone_number=Non
 				return error_response("The resume file could not be read. Please upload it again.")
 			if len(file_content) > MAX_RESUME_BYTES:
 				return error_response("Resume must be 5MB or smaller.")
+			if not file_content:
+				return error_response("The resume file is empty. Please upload a valid PDF, DOC or DOCX file.")
 
 		app = frappe.new_doc("Job Applicant")
 		app.job_title = job.name
@@ -2284,7 +2991,7 @@ def submit_job_application(job_title, applicant_name, email_id, phone_number=Non
 					dt="Job Applicant",
 					dn=app.name,
 					folder="Home/Attachments",
-					is_private=1
+					is_private=0
 				)
 			except Exception:
 				err_trace = frappe.get_traceback()

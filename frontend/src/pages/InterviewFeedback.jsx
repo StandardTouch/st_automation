@@ -22,6 +22,8 @@ export default function InterviewFeedback() {
   const [rating, setRating] = useState(0);
   const [hoverRating, setHoverRating] = useState(0);
   const [recommendation, setRecommendation] = useState('');
+  const [techRating, setTechRating] = useState(0);
+  const [commRating, setCommRating] = useState(0);
   const [conflictExplanation, setConflictExplanation] = useState('');
   const explanationError = conflictExplanationError(rating, recommendation, conflictExplanation);
 
@@ -50,6 +52,7 @@ export default function InterviewFeedback() {
         recommendation,
         comments: feedback,
         conflict_explanation: ratingConflict(rating, recommendation) ? conflictExplanation.trim() : undefined,
+        scorecard: { tech_rating: techRating || undefined, comm_rating: commRating || undefined },
         token,
       });
       setStatus('success');
@@ -142,6 +145,20 @@ export default function InterviewFeedback() {
                 </span>
               )}
             </div>
+          </div>
+
+          {/* Optional sub-scores, same as the in-app scorecard */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {[['Technical Competency', techRating, setTechRating, ['Exceptional', 'Above Average', 'Meets Standard', 'Below Expectation', 'Inadequate']],
+              ['Communication & Team Fit', commRating, setCommRating, ['Excellent', 'Good', 'Acceptable', 'Weak', 'Poor']]].map(([label, value, setValue, names]) => (
+              <div key={label}>
+                <label className="block text-sm font-bold text-gray-700 dark:text-slate-200 mb-1.5">{label}</label>
+                <select value={value} onChange={(e) => setValue(Number(e.target.value))} className="w-full border border-gray-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-gray-900 dark:text-slate-50 bg-white dark:bg-slate-800">
+                  <option value={0}>Not rated</option>
+                  {[5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>{n} - {names[5 - n]}</option>)}
+                </select>
+              </div>
+            ))}
           </div>
 
           {/* Feedback Text */}

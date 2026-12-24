@@ -6,7 +6,6 @@ import { useToast } from '../../components/common/Toast';
 import { formatCurrency, formatDate } from '../../api/client';
 import { salaryStructureApi } from '../../api/salaryStructureApi';
 import { SalaryStructureFormModal } from './SalaryStructureFormModal';
-import { AssignSalaryStructureModal } from './AssignSalaryStructureModal';
 import { BulkAssignStructureModal } from './BulkAssignStructureModal';
 import { confirmAction } from '../../components/common/ConfirmDialog';
 
@@ -20,7 +19,6 @@ export function SalaryStructureView({ company, onChanged }) {
   const [isLoading, setIsLoading] = useState(false);
   const [search, setSearch] = useState('');
   const [formState, setFormState] = useState({ open: false, name: null });
-  const [isAssignOpen, setIsAssignOpen] = useState(false);
   const [isBulkOpen, setIsBulkOpen] = useState(false);
 
   const load = useCallback(async () => {
@@ -78,8 +76,7 @@ export function SalaryStructureView({ company, onChanged }) {
           <p className="text-sm text-brand-grey">Create structures and see every assignment, synced live with ERPNext.</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="secondary" size="sm" icon={Building2} onClick={() => setIsAssignOpen(true)}>Assign Structure</Button>
-          <Button variant="secondary" size="sm" icon={Building2} onClick={() => setIsBulkOpen(true)}>Assign to many</Button>
+          <Button variant="secondary" size="sm" icon={Building2} onClick={() => setIsBulkOpen(true)}>Assign Structure</Button>
           <Button variant="primary" icon={Plus} onClick={() => setFormState({ open: true, name: null })}>New Structure</Button>
         </div>
       </div>
@@ -191,13 +188,6 @@ export function SalaryStructureView({ company, onChanged }) {
         company={company}
         onSuccess={refresh}
         onCreateStructure={() => { setIsBulkOpen(false); setFormState({ open: true, name: null }); }}
-      />
-      <AssignSalaryStructureModal
-        isOpen={isAssignOpen}
-        onClose={() => setIsAssignOpen(false)}
-        company={company}
-        onSuccess={refresh}
-        onCreateStructure={() => { setIsAssignOpen(false); setFormState({ open: true, name: null }); }}
       />
     </div>
   );

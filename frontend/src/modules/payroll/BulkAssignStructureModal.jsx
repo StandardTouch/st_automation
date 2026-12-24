@@ -89,13 +89,14 @@ export function BulkAssignStructureModal({ isOpen, onClose, company, onSuccess, 
   };
 
   const nameOf = (id) => employees.find((e) => e.name === id)?.employee_name || id;
+  const label = 'block text-sm font-bold mb-1.5 text-gray-800 dark:text-slate-200';
   const input = 'w-full bg-gray-50 dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-gray-900 dark:text-slate-100 focus:outline-none focus:border-accent focus:ring-1 focus:ring-brand-red';
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Assign structure to multiple employees"
       subtitle={step === 1 ? 'Step 1 of 3: choose employees, structure and base salary' : 'Step 2 of 3: review before anything is saved'} maxWidth="max-w-3xl">
       {loading ? <p className="text-sm text-brand-grey">Loading…</p> : step === 1 ? (
-        <div className="space-y-4" data-testid="bulk-step-1">
+        <div className="space-y-4 text-gray-900 dark:text-slate-100" data-testid="bulk-step-1">
           {structures.length === 0 && (
             <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 space-y-2">
               <p className="font-semibold">No active, submitted salary structure exists yet. Create one first.</p>
@@ -105,18 +106,18 @@ export function BulkAssignStructureModal({ isOpen, onClose, company, onSuccess, 
           {employees.length === 0 && structures.length > 0 && <p className="text-sm text-brand-grey">Every active employee already has a salary structure.</p>}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label htmlFor="bulk-structure" className="block text-sm font-bold mb-1.5">Salary structure</label>
+              <label htmlFor="bulk-structure" className={label}>Salary structure</label>
               <select id="bulk-structure" value={structure} onChange={(e) => setStructure(e.target.value)} className={input}>
                 <option value="">{structures.length ? 'Select structure…' : 'No structures found'}</option>
                 {structures.map((s) => <option key={s.name} value={s.name}>{s.name}</option>)}
               </select>
             </div>
             <div>
-              <label htmlFor="bulk-date" className="block text-sm font-bold mb-1.5">Effective date</label>
+              <label htmlFor="bulk-date" className={label}>Effective date</label>
               <DateInput id="bulk-date" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className={input} />
             </div>
             <div>
-              <label htmlFor="bulk-default-base" className="block text-sm font-bold mb-1.5">Same base for selected</label>
+              <label htmlFor="bulk-default-base" className={label}>Same base for selected</label>
               <div className="flex gap-2">
                 <input id="bulk-default-base" type="number" min="1" step="0.01" placeholder="e.g. 30000" value={defaultBase} onChange={(e) => setDefaultBase(e.target.value)} className={input} />
                 <Button type="button" variant="secondary" size="sm" onClick={applyDefaultBase} disabled={!defaultBase}>Apply</Button>
@@ -125,8 +126,8 @@ export function BulkAssignStructureModal({ isOpen, onClose, company, onSuccess, 
           </div>
 
           <div className="max-h-72 overflow-y-auto rounded-xl border border-gray-200 dark:border-slate-700">
-            <table className="w-full text-sm">
-              <thead className="sticky top-0 bg-gray-50 dark:bg-slate-800 text-left text-xs font-bold text-brand-grey">
+            <table className="w-full text-sm text-gray-900 dark:text-slate-100">
+              <thead className="sticky top-0 z-10 bg-gray-50 dark:bg-slate-800 text-left text-xs font-bold uppercase tracking-wide text-gray-600 dark:text-slate-300">
                 <tr>
                   <th className="px-3 py-2 w-10">
                     <input type="checkbox" aria-label="Select all employees" checked={allSelected}
@@ -138,10 +139,10 @@ export function BulkAssignStructureModal({ isOpen, onClose, company, onSuccess, 
               </thead>
               <tbody>
                 {employees.map((e) => (
-                  <tr key={e.name} className="border-t border-gray-100 dark:border-slate-700">
-                    <td className="px-3 py-2"><input type="checkbox" aria-label={`Select ${e.employee_name}`} checked={!!rows[e.name]?.selected} onChange={(ev) => setRow(e.name, { selected: ev.target.checked })} /></td>
-                    <td className="px-3 py-2"><div className="font-semibold">{e.employee_name}</div><div className="text-xs text-brand-grey">{e.name}{e.designation ? ` · ${e.designation}` : ''}</div></td>
-                    <td className="px-3 py-2"><input type="number" min="1" step="0.01" aria-label={`Base salary for ${e.employee_name}`} value={rows[e.name]?.base || ''} onChange={(ev) => setRow(e.name, { base: ev.target.value })} className={input} /></td>
+                  <tr key={e.name} className={`border-t border-gray-100 dark:border-slate-700 ${rows[e.name]?.selected ? 'bg-red-50/60 dark:bg-red-950/20' : 'hover:bg-gray-50 dark:hover:bg-slate-800/60'}`}>
+                    <td className="px-3 py-2.5"><input type="checkbox" className="h-4 w-4 accent-brand-red" aria-label={`Select ${e.employee_name}`} checked={!!rows[e.name]?.selected} onChange={(ev) => setRow(e.name, { selected: ev.target.checked })} /></td>
+                    <td className="px-3 py-2.5"><div className="font-semibold text-gray-900 dark:text-slate-50">{e.employee_name}</div><div className="text-xs text-gray-600 dark:text-slate-400">{e.name}{e.designation ? ` · ${e.designation}` : ''}</div></td>
+                    <td className="px-3 py-2.5"><input type="number" min="1" step="0.01" aria-label={`Base salary for ${e.employee_name}`} value={rows[e.name]?.base || ''} onChange={(ev) => setRow(e.name, { base: ev.target.value })} className={input} /></td>
                   </tr>
                 ))}
               </tbody>
@@ -160,7 +161,7 @@ export function BulkAssignStructureModal({ isOpen, onClose, company, onSuccess, 
           </div>
         </div>
       ) : (
-        <div className="space-y-4" data-testid="bulk-step-2">
+        <div className="space-y-4 text-gray-900 dark:text-slate-100" data-testid="bulk-step-2">
           {preview?.problems?.length > 0 ? (
             <div role="alert" className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-sm text-rose-900 space-y-1">
               <p className="font-bold">Fix these before saving. Nothing has been created.</p>

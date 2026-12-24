@@ -2,25 +2,18 @@ import React, { useEffect, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { DialogA11y } from './DialogA11y';
+import { useEscapeClose } from './useEscapeClose';
 
 // Clicking the dark backdrop used to close the modal and wipe whatever the
 // user had typed. Forms now stay open; use the X, Cancel or Escape instead.
 // Pass closeOnBackdrop for simple read-only dialogs.
 export function Modal({ isOpen, onClose, title, subtitle, children, maxWidth = 'max-w-2xl', closeOnBackdrop = false }) {
   const titleId = useId();
+  useEscapeClose(isOpen, onClose);
   useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && isOpen) onClose();
-    };
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-      window.addEventListener('keydown', handleKeyDown);
-    }
-    return () => {
-      document.body.style.overflow = 'unset';
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen, onClose]);
+    if (isOpen) document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = 'unset'; };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
