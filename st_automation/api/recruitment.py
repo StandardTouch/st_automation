@@ -383,6 +383,54 @@ def _queued_attachment_names(raw):
 	return names
 
 
+_EMAIL_STYLE = "font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.6; color: #222222; max-width: 560px;"
+
+
+def _plain_to_html(value):
+	"""Escape for an email body. Frappe already stores some text HTML-escaped ("&amp;"), so decode first or an "&" shows as "&amp;"."""
+	return frappe.utils.escape_html(html.unescape(value or ""))
+
+
+def _when_text(value):
+	"""'Friday, 1 February 2030 at 10:00 AM': unambiguous, unlike 01-02-2030 10:00."""
+	dt = frappe.utils.get_datetime(value)
+	return f"{dt.strftime('%A')}, {dt.day} {dt.strftime('%B %Y')} at {dt.strftime('%I:%M %p').lstrip('0')}"
+
+
+def _interviewer_email_html(interviewer, candidate, role, round_name, when, feedback_url, agenda=None, candidate_email=None, candidate_phone=None):
+	"""Interview assignment mail to an interviewer: short, plain, written the way a colleague would."""
+	e = _plain_to_html
+	first = (interviewer or "").strip().split(" ")[0] or "there"
+	details = ", ".join(x for x in (candidate_email, candidate_phone) if x)
+	agenda_html = ""
+	if agenda and agenda.strip():
+		agenda_html = f"<p>HR added a note for this interview:<br>{e(agenda.strip()).replace(chr(10), '<br>')}</p>"
+	return (
+		f'<div style="{_EMAIL_STYLE}">'
+		f"<p>Hi {e(first)},</p>"
+		f"<p>Could you take the {e(round_name)} interview with {e(candidate)} for the {e(role)} role? "
+		f"It is on {e(_when_text(when))}.</p>"
+		+ (f"<p>You can reach the candidate at {e(details)}.</p>" if details else "")
+		+ agenda_html
+		+ f'<p>Once you have spoken to them, please add your feedback in <a href="{e(feedback_url)}">this short form</a>.</p>'
+		"<p>The link is yours alone, so please do not forward it.</p>"
+		"<p>Thanks,<br>HR Team, Standard Touch</p>"
+		"</div>"
+	)
+
+
+def _interview_confirmed_email_html(candidate, role, when):
+	e = _plain_to_html
+	return (
+		f'<div style="{_EMAIL_STYLE}">'
+		f"<p>Hi {e((candidate or '').strip().split(' ')[0] or 'there')},</p>"
+		f"<p>Your interview for the {e(role)} role is booked for {e(_when_text(when))}.</p>"
+		"<p>If that time no longer works, just reply to this email and we will find another.</p>"
+		"<p>Thanks,<br>HR Team, Standard Touch</p>"
+		"</div>"
+	)
+
+
 def _dedupe_emails(rows, window_seconds=10):
 	"""One entry per email actually sent. The same send can be recorded as a Communication
 	on the applicant, one on the Job Offer and an Email Queue row; keep the first of rows
@@ -807,19 +855,8 @@ def book_slot(token, slot_datetime, interviewer=None):
 		if doc.email_id:
 			try:
 				subject = f"Confirmed: Interview for {doc.job_title or 'Position'} — Standard Touch"
-				message = f"""
-				<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
-					<h2 style="color: #10b981; margin-top: 0;">Interview Confirmed</h2>
-					<p>Hi {doc.applicant_name},</p>
-					<p>Your interview for <strong>{doc.job_title or 'Position'}</strong> is confirmed for:</p>
-					<div style="background-color: #f1f5f9; padding: 16px; border-radius: 6px; margin: 20px 0; border-left: 4px solid #4f46e5;">
-						<p style="margin: 0; font-size: 16px; font-weight: bold; color: #1e293b;">{formatted_time}</p>
-					</div>
-					<p>Our team will meet with you at the scheduled time. If you need to make any adjustments, please reply to this email.</p>
-					<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
-					<p style="font-size: 12px; color: #94a3b8;">Standard Touch HR Operations Team</p>
-				</div>
-				"""
+				role = frappe.db.get_value("Job Opening", doc.job_title, "job_title") or doc.job_title or "open"
+				message = _interview_confirmed_email_html(doc.applicant_name, role, slot_datetime)
 				frappe.sendmail(
 					recipients=[doc.email_id],
 					cc=get_hr_manager_emails(),
@@ -1032,15 +1069,7 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 				description += f"\n\nNotes/Agenda:\n{custom_notes.strip()}"
 			ics_content = generate_ics_content(subject, description, scheduled_time)
 
-			notes_block = ""
-			if custom_notes and custom_notes.strip():
-				clean_notes = frappe.utils.strip_html(custom_notes.strip()).replace("\n", "<br/>")
-				notes_block = f"""
-				<div style="background-color: #fef3c7; padding: 14px; border-radius: 6px; margin: 16px 0; border-left: 4px solid #f59e0b;">
-				  <p style="margin: 0; font-weight: bold; color: #92400e;">Special Instructions / Agenda:</p>
-				  <p style="margin: 6px 0 0 0; color: #78350f;">{clean_notes}</p>
-				</div>
-				"""
+			role_title = (frappe.db.get_value("Job Opening", doc.job_title, "job_title") if doc.job_title else None) or doc.job_title or "open"
 
 			for emp, email in interviewer_emails.items():
 				token = feedback_token_map.get(emp, "")
@@ -1052,24 +1081,11 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 				feedback_url = f"{site_url}/hr-ops?token={token}&interview={interview_doc.name}"
 				emp_name = frappe.db.get_value("Employee", emp, "employee_name") or emp
 
-				message = f"""
-				<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
-				  <h2 style="color: #4f46e5; margin-top: 0;">Interview Assigned – {round_name}</h2>
-				  <p>Hi {emp_name},</p>
-				  <p>You have been assigned to conduct an interview with <strong>{doc.applicant_name}</strong> for the position of <strong>{doc.job_title or 'the open role'}</strong>.</p>
-				  <div style="background-color: #f1f5f9; padding: 16px; border-radius: 6px; margin: 20px 0; border-left: 4px solid #4f46e5;">
-				    <p style="margin: 0; font-weight: bold;">{format_datetime(scheduled_time)}</p>
-				  </div>
-				  {notes_block}
-				  <p>After the interview, please click the link below to submit your feedback:</p>
-				  <div style="text-align: center; margin: 24px 0;">
-				    <a href="{feedback_url}" style="background-color: #10b981; color: #ffffff; padding: 14px 28px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Submit Interview Feedback</a>
-				  </div>
-				  <p style="font-size: 12px; color: #94a3b8;">This feedback link is unique to you. Please do not share it. Your feedback will be recorded in the HR system under your name.</p>
-				  <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
-				  <p style="font-size: 12px; color: #94a3b8;">Standard Touch HR Operations Team</p>
-				</div>
-				"""
+				message = _interviewer_email_html(
+					emp_name, doc.applicant_name, role_title, round_name, scheduled_time, feedback_url,
+					agenda=frappe.utils.strip_html(custom_notes) if custom_notes else None,
+					candidate_email=doc.email_id, candidate_phone=doc.phone_number,
+				)
 
 				try:
 					frappe.sendmail(
