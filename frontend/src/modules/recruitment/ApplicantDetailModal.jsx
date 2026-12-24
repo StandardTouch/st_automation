@@ -225,6 +225,8 @@ export function ApplicantDetailModal({
 
   const [isOfferLetterOpen, setIsOfferLetterOpen] = useState(false);
   const offerFileInputRef = useRef(null);
+  const schedulingRef = useRef(false); // blocks a double click from scheduling the round twice
+  const decisionSentRef = useRef(false); // blocks a double click from sending the same decision twice
   const sendingOfferRef = useRef(false); // blocks a double click from sending the offer twice
   const [offerEmail, setOfferEmail] = useState({ subject: '', body: '' });
   const [useExistingAttachment, setUseExistingAttachment] = useState(false);
@@ -262,6 +264,7 @@ export function ApplicantDetailModal({
   if (!applicant) return null;
 
   const handleTriggerDecision = (type) => {
+    decisionSentRef.current = false;
     setSelectedDecision(type);
     setIsDecisionOpen(true);
     if (type === 'Reject') {
@@ -275,12 +278,13 @@ export function ApplicantDetailModal({
   };
 
   const confirmDecision = () => {
-    if (selectedDecision) {
+    if (selectedDecision && !decisionSentRef.current) {
       if (selectedDecision === 'Reject' && sendRejectEmail && (!rejectEmail.subject.trim() || !rejectEmail.body.trim())) {
         addToast('Rejection email subject and message cannot be empty.', 'error');
         return;
       }
       const isReject = selectedDecision === 'Reject';
+      decisionSentRef.current = true;
       onDecision(
         applicant.name, selectedDecision, decisionNotes,
         isReject && sendRejectEmail ? rejectEmail.subject : undefined,
@@ -344,6 +348,8 @@ export function ApplicantDetailModal({
       return;
     }
     
+    if (schedulingRef.current) return;
+    schedulingRef.current = true;
     setIsScheduling(true);
     try {
       const res = await callApi('st_automation.api.recruitment.schedule_interview_round', {
@@ -362,6 +368,7 @@ export function ApplicantDetailModal({
     } catch (err) {
       addToast(err.message || 'Failed to schedule interview', 'error');
     } finally {
+      schedulingRef.current = false;
       setIsScheduling(false);
     }
   };
