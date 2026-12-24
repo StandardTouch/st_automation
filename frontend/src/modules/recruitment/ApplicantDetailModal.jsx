@@ -1093,7 +1093,7 @@ export function ApplicantDetailModal({
 
           {/* If Interview Completed or Ready for Decision */}
           {applicant.stage === 'Replied' && (
-            <div className="flex items-center gap-2.5 w-full justify-end">
+            <div className="flex flex-wrap items-center gap-2.5 w-full justify-end">
               <Button
                 variant="primary"
                 icon={UserCheck}
@@ -1130,7 +1130,7 @@ export function ApplicantDetailModal({
               stays a separate, deliberate step HR takes once the candidate
               has actually confirmed acceptance. */}
           {(applicant.stage === 'Accepted' || applicant.pipeline_stage === 'offer_accepted') && (
-            <div className="flex items-center justify-end gap-2.5 w-full">
+            <div className="flex flex-wrap items-center justify-end gap-2.5 w-full">
               {!applicant.employee && (
                 <>
                   <Button
@@ -1195,7 +1195,7 @@ export function ApplicantDetailModal({
               lets HR formally close out a bench candidate who's no longer
               relevant instead of leaving them on the bench indefinitely. */}
           {applicant.stage === 'Hold' && (
-            <div className="flex items-center gap-2.5 w-full justify-end">
+            <div className="flex flex-wrap items-center gap-2.5 w-full justify-end">
               <Button
                 variant="primary"
                 icon={RefreshCcw}

@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
-import { formatDate } from '../../api/client';
+import { formatDate, uploadFile } from '../../api/client';
 import { useToast } from '../../components/common/Toast';
 import { offerLetterApi } from '../../api/offerLetterApi';
 import { DateInput } from '../../components/common/DateInput';
@@ -15,6 +15,8 @@ import { Portal } from '../../components/common/Portal';
 import { DialogA11y } from '../../components/common/DialogA11y';
 import { confirmAction } from '../../components/common/ConfirmDialog';
 import { OnboardDialog } from './OnboardDialog';
+import { AcceptOfferDialog } from './AcceptOfferDialog';
+import { recruitmentApi } from '../../api/recruitmentApi';
 
 export function OfferLettersView({
   offers = [],
@@ -43,6 +45,7 @@ export function OfferLettersView({
   const [isSending, setIsSending] = useState(false);
   const [onboardingOffer, setOnboardingOffer] = useState(null);
   const [onboardTarget, setOnboardTarget] = useState(null);
+  const [acceptTarget, setAcceptTarget] = useState(null);
 
   // Form State for Generator
   const [formData, setFormData] = useState({
@@ -237,7 +240,29 @@ export function OfferLettersView({
     }, 500);
   };
 
+  // Accepting asks for the optional signed contract in a dialog; the select snaps back until it is confirmed.
+  const handleAcceptOffer = async (file) => {
+    const target = acceptTarget;
+    let fileUrl;
+    if (file) {
+      const uploaded = await uploadFile(file, { isPrivate: true, doctype: 'Job Applicant', docname: target.job_applicant });
+      fileUrl = uploaded.file_url;
+    }
+    const res = await recruitmentApi.acceptOffer(target.name, fileUrl);
+    addToast(res.message || 'Offer marked as accepted.', 'success');
+    setAcceptTarget(null);
+    if (onRefresh) onRefresh();
+  };
+
   const handleUpdateStatus = async (offerName, newStatus) => {
+    if (newStatus === 'Accepted') {
+      const target = offers.find((o) => o.name === offerName);
+      if (target?.job_applicant) {
+        setAcceptTarget(target);
+        if (onRefresh) onRefresh();
+        return;
+      }
+    }
     if (newStatus === 'Accepted' || newStatus === 'Rejected') {
       const target = offers.find((o) => o.name === offerName);
       const accepted = newStatus === 'Accepted';
@@ -1094,6 +1119,13 @@ export function OfferLettersView({
           </div>
         </div></DialogA11y></Portal>
       )}
+
+      <AcceptOfferDialog
+        isOpen={Boolean(acceptTarget)}
+        onClose={() => setAcceptTarget(null)}
+        candidateName={acceptTarget?.applicant_name}
+        onConfirm={handleAcceptOffer}
+      />
 
       <OnboardDialog
         isOpen={Boolean(onboardTarget)}
