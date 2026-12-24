@@ -2669,7 +2669,7 @@ def accept_offer(offer_name, file_url=None):
 		if offer.status == "Accepted":
 			return error_response("This offer is already accepted.")
 		if offer.status == "Rejected":
-			return error_response("This offer was declined, so it cannot be accepted.")
+			return error_response("This offer was declined. If the candidate changed their mind, set it back to Awaiting Response first, then accept it.")
 		if offer.docstatus != 1:
 			return error_response("This offer is still a draft. Send it first.")
 		if not applicant_id or not frappe.db.exists("Job Applicant", applicant_id):

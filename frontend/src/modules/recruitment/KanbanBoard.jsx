@@ -275,7 +275,7 @@ export function KanbanBoard({
                           {applicant.offer.sent_to ? (
                             <div>Offer sent to <span className="font-semibold text-gray-700 dark:text-slate-200 break-all">{applicant.offer.sent_to}</span></div>
                           ) : (
-                            <div>Offer {applicant.offer.name}: not yet sent</div>
+                            <div>Offer {applicant.offer.name}: {col.id === 'offer_sent' ? 'email is queued, not delivered yet' : col.id === 'offer_accepted' ? 'accepted' : 'not yet sent'}</div>
                           )}
                         </div>
                       )}
