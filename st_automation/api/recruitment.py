@@ -201,7 +201,8 @@ def get_pipeline(job_opening=None, search=None, company=None):
 
 			app["stage"] = target_stage
 			f = facts.get(app.name) or {}
-			app["employee"] = f.get("employee") or employee_by_email.get(app.get("email_id"))
+			is_benched = raw_status in ("Hold", "On Bench", "Talent Pool") or talent_pool == "On Bench"
+			app["employee"] = f.get("employee") or (None if is_benched else employee_by_email.get(app.get("email_id")))
 			stages[target_stage].append(app)
 
 			# New Kanban stage, derived from the real records (see pipeline_stage.py).
@@ -1297,7 +1298,8 @@ def get_applicant_details(applicant_id):
 				text = frappe.utils.strip_html(c.content or "")
 				applicant["rejection_reason"] = text.split("Reason:", 1)[1].strip() if "Reason:" in text else ""
 
-		if doc.email_id:
+		is_benched = doc.status in ("Hold", "On Bench", "Talent Pool") or getattr(doc, "talent_pool_tag", None) == "On Bench"
+		if doc.email_id and not is_benched:
 			emp_name = frappe.db.get_value("Employee", {"personal_email": doc.email_id}, "name") or frappe.db.get_value("Employee", {"company_email": doc.email_id}, "name")
 			if emp_name:
 				applicant["employee"] = emp_name
@@ -1769,7 +1771,17 @@ def submit_interview_feedback(interview_id, rating, recommendation, comments, sc
 			if frappe.db.exists("Comment", {"reference_doctype": "Interview", "reference_name": interview.name, "content": ["like", f"Feedback from {frappe.session.user}:%"]}):
 				return error_response("You have already submitted feedback for this interview.")
 
-		interview.status = "Cleared"
+		assigned_interviewers = [
+			d.interviewer for d in frappe.get_all("Interview Detail", filters={"parent": interview.name}, fields=["interviewer"])
+		]
+		existing_feedbacks = frappe.get_all(
+			"Comment",
+			filters={"reference_doctype": "Interview", "reference_name": interview.name, "content": ["like", "Feedback from %"]},
+			fields=["content"],
+		)
+		# Only mark Cleared once all assigned interviewers have submitted (including this one).
+		if not assigned_interviewers or (len(existing_feedbacks) + 1) >= len(assigned_interviewers):
+			interview.status = "Cleared"
 		interview.flags.ignore_mandatory = True
 		interview.save(ignore_permissions=True)
 
@@ -2675,9 +2687,10 @@ def _create_user(emp):
 	# A direct write: a full save re-runs HRMS onboarding validation that can reject an employee that was just created.
 	frappe.db.set_value("Employee", emp.name, "user_id", user_name)
 	emp.user_id = user_name
-	if new_user:
-		# ERPNext drops the Employee role from a user no employee points to yet, so add it after linking.
-		new_user.add_roles("Employee")
+	user_doc = new_user or frappe.get_doc("User", user_name)
+	# ERPNext drops the Employee role from a user no employee points to yet, so add it after linking.
+	user_doc.add_roles("Employee")
+	frappe.permissions.add_user_permission("Employee", emp.name, user_name, ignore_permissions=True)
 	return None
 
 

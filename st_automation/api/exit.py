@@ -417,7 +417,7 @@ def preview_exit_documents(separation):
     except Exception as e:
         return error_response(f"Error generating preview: {e}", e)
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET", "POST"])
 def download_exit_document_pdf(separation, letter_type):
     try:
         sep_doc = frappe.get_doc("Employee Separation", separation)
@@ -483,14 +483,30 @@ def send_exit_documents(separation, task_name):
         <p>Regards,<br>{sep_doc.company} HR</p>
         """
 
+        subject = f"Exit Documents - {emp_doc.employee_name}"
         frappe.sendmail(
             recipients=[emp_doc.personal_email],
             cc=get_hr_manager_emails(),
-            subject=f"Exit Documents - {emp_doc.employee_name}",
+            subject=subject,
             message=message,
             attachments=attachments,
+            reference_doctype="Employee Separation",
+            reference_name=sep_doc.name,
             now=True
         )
+
+        frappe.get_doc({
+            "doctype": "Communication",
+            "communication_type": "Communication",
+            "communication_medium": "Email",
+            "sent_or_received": "Sent",
+            "reference_doctype": "Employee Separation",
+            "reference_name": sep_doc.name,
+            "subject": subject,
+            "recipients": emp_doc.personal_email,
+            "content": message,
+        }).insert(ignore_permissions=True)
+        frappe.db.commit()
 
         # 4. Mark Task as Completed
         task = frappe.get_doc("Task", task_name)
@@ -508,6 +524,89 @@ def send_exit_documents(separation, task_name):
         return success_response(message="Documents generated and sent successfully to personal email!")
     except Exception as e:
         return error_response(f"Error sending documents: {e}", e)
+
+
+@frappe.whitelist()
+def get_exit_emails(separation):
+    """Fetch sent email history and attachment names for an Employee Separation."""
+    try:
+        sep_doc = frappe.get_doc("Employee Separation", separation)
+        emp_doc = frappe.get_doc("Employee", sep_doc.employee)
+
+        attachments = [
+            {
+                "filename": f"{emp_doc.employee_name}_Relieving_Letter.pdf",
+                "type": "relieving",
+            },
+            {
+                "filename": f"{emp_doc.employee_name}_Experience_Letter.pdf",
+                "type": "experience",
+            },
+        ]
+        salary_slips = frappe.get_all(
+            "Salary Slip",
+            filters={"employee": sep_doc.employee, "docstatus": 1},
+            fields=["name", "end_date"],
+            order_by="end_date desc",
+            limit=6,
+        )
+        for slip in salary_slips:
+            month_year = slip.end_date.strftime("%b_%Y") if slip.end_date else slip.name
+            attachments.append({
+                "filename": f"Salary_Slip_{month_year}.pdf",
+                "type": "salary_slip",
+                "docname": slip.name,
+            })
+
+        comms = frappe.get_all(
+            "Communication",
+            filters={
+                "reference_doctype": "Employee Separation",
+                "reference_name": separation,
+                "communication_type": "Communication",
+            },
+            fields=["name", "subject", "recipients", "creation", "content"],
+            order_by="creation desc",
+        )
+
+        if not comms:
+            queues = frappe.get_all(
+                "Email Queue",
+                filters={
+                    "reference_doctype": "Employee Separation",
+                    "reference_name": separation,
+                },
+                fields=["name", "message", "creation"],
+                order_by="creation desc",
+            )
+            for q in queues:
+                recipients = frappe.get_all(
+                    "Email Queue Recipient",
+                    filters={"parent": q.name},
+                    pluck="recipient",
+                )
+                comms.append({
+                    "name": q.name,
+                    "subject": f"Exit Documents - {emp_doc.employee_name}",
+                    "recipients": ", ".join(recipients) if recipients else emp_doc.personal_email,
+                    "creation": q.creation,
+                    "content": q.message,
+                })
+
+        emails = [
+            {
+                "name": c.get("name"),
+                "subject": c.get("subject"),
+                "recipients": c.get("recipients"),
+                "creation": str(c.get("creation")) if c.get("creation") else None,
+                "content": c.get("content"),
+                "attachments": attachments,
+            }
+            for c in comms
+        ]
+        return success_response(data=emails)
+    except Exception as e:
+        return error_response(f"Error fetching exit emails: {e}", e)
 
 
 # ─────────────────────────────────────────────

@@ -1,8 +1,8 @@
 import { DialogA11y } from '../../components/common/DialogA11y';
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { exitApi } from '../../api/exitApi';
 import { useToast } from '../../components/common/Toast';
-import { Plus, ChevronDown, ChevronUp, CheckCircle2, Clock, Lock, UserMinus, Send, Copy, LinkIcon, Link2Off, MessageSquarePlus, User, AlertTriangle, LogOut, Calendar, FileText } from 'lucide-react';
+import { Plus, ChevronDown, ChevronUp, CheckCircle2, Clock, Lock, UserMinus, Send, Copy, LinkIcon, Link2Off, MessageSquarePlus, User, AlertTriangle, LogOut, Calendar, FileText, Mail, Eye, X, Download } from 'lucide-react';
 import ExitDocumentModal from './ExitDocumentModal';
 import { DateInput } from '../../components/common/DateInput';
 
@@ -16,6 +16,26 @@ export function ExitPipelineView({ pipelineData, isLoading, onRefresh, onStartSe
   const [markLeftDialog, setMarkLeftDialog] = useState(null); // { employee, employee_name }
   const [relievingDate, setRelievingDate] = useState(new Date().toISOString().split('T')[0]);
   const [documentModalState, setDocumentModalState] = useState(null); // { isOpen, separation, taskName }
+  const [emailsBySep, setEmailsBySep] = useState({});
+  const [emailPreview, setEmailPreview] = useState(null);
+
+  useEffect(() => {
+    if (!expandedRow) return;
+    let cancelled = false;
+    exitApi.getExitEmails(expandedRow)
+      .then((res) => {
+        if (!cancelled) {
+          const list = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : Array.isArray(res?.emails) ? res.emails : Array.isArray(res?.message) ? res.message : []);
+          setEmailsBySep((prev) => ({ ...prev, [expandedRow]: list }));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setEmailsBySep((prev) => ({ ...prev, [expandedRow]: [] }));
+        }
+      });
+    return () => { cancelled = true; };
+  }, [expandedRow]);
 
   const handleCompleteStage = async (separation, taskName) => {
     setIsActionLoading(true);
@@ -125,7 +145,7 @@ export function ExitPipelineView({ pipelineData, isLoading, onRefresh, onStartSe
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h2 className="text-2xl font-bold font-poppins text-slate-900 dark:text-white">Exit Pipeline</h2>
-          <p className="text-sm text-slate-500 mt-1">{separations.length} active separation{separations.length !== 1 ? 's' : ''}</p>
+          <p className="text-sm text-slate-500 mt-1">{separations.length} {showCompleted ? 'completed' : 'active'} separation{separations.length !== 1 ? 's' : ''}</p>
         </div>
         <div className="flex items-center gap-3">
           <div className="flex bg-slate-100 dark:bg-slate-700 rounded-xl p-1">
@@ -376,6 +396,77 @@ export function ExitPipelineView({ pipelineData, isLoading, onRefresh, onStartSe
                       );
                     })}
                   </div>
+
+                  {/* Emails Sent Section */}
+                  {(emailsBySep[sep.name] || []).length > 0 && (
+                    <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-700">
+                      <h4 className="font-bold text-slate-900 dark:text-white flex items-center gap-2 mb-3">
+                        <Mail className="h-4 w-4 text-accent" /> Emails Sent
+                      </h4>
+                      <div className="space-y-2.5">
+                        {(emailsBySep[sep.name] || []).map((email, eIdx) => {
+                          const recipient = email.recipients || email.recipient || '';
+                          const sentDate = email.creation || email.sent_on || email.date || '';
+                          const attachments = Array.isArray(email.attachments) ? email.attachments : [];
+                          return (
+                            <div key={email.name || eIdx} className="p-3.5 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl flex flex-col gap-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-semibold text-sm text-slate-900 dark:text-white truncate">{email.subject || '(No Subject)'}</div>
+                                  <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
+                                    {recipient && <span>To: {recipient}</span>}
+                                    {sentDate && <span>• {String(sentDate).split(' ')[0]}</span>}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setEmailPreview(email)}
+                                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-lg transition-colors flex-shrink-0"
+                                >
+                                  <Eye className="h-3.5 w-3.5" /> Preview Email
+                                </button>
+                              </div>
+                              {attachments.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                  {attachments.map((att, aIdx) => {
+                                    const label = typeof att === 'string' ? att : (att.filename || att.label || att.file_name || att.name || 'Attachment');
+                                    let href = att?.url;
+                                    if (!href) {
+                                      if (att?.type === 'relieving' || /relieving/i.test(label) || att?.type === 'Relieving') {
+                                        href = `/api/method/st_automation.api.exit.download_exit_document_pdf?separation=${encodeURIComponent(sep.name)}&letter_type=Relieving`;
+                                      } else if (att?.type === 'experience' || /experience/i.test(label) || att?.type === 'Experience') {
+                                        href = `/api/method/st_automation.api.exit.download_exit_document_pdf?separation=${encodeURIComponent(sep.name)}&letter_type=Experience`;
+                                      } else if (att?.type === 'salary_slip' && att?.docname) {
+                                        href = `/api/method/frappe.utils.print_format.download_pdf?doctype=Salary%20Slip&name=${encodeURIComponent(att.docname)}&format=Standard`;
+                                      } else if (att?.doctype === 'Salary Slip' || att?.type === 'Salary Slip' || att?.salary_slip || /salary/i.test(label)) {
+                                        const slipName = att?.docname || att?.name || att?.salary_slip || label;
+                                        href = `/api/method/frappe.utils.print_format.download_pdf?doctype=Salary%20Slip&name=${encodeURIComponent(slipName)}&format=Standard`;
+                                      }
+                                    }
+                                    return href ? (
+                                      <a
+                                        key={aIdx}
+                                        href={href}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-accent bg-accent/10 hover:bg-accent/20 rounded-full transition-colors"
+                                      >
+                                        <Download className="h-3 w-3" /> {label}
+                                      </a>
+                                    ) : (
+                                      <span key={aIdx} className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-700 rounded-full">
+                                        {label}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -436,6 +527,37 @@ export function ExitPipelineView({ pipelineData, isLoading, onRefresh, onStartSe
           onRefresh();
         }}
       />
+
+      {/* Email Preview Modal */}
+      {emailPreview && (
+        <DialogA11y onClose={() => setEmailPreview(null)}>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 animate-fade-in p-4" onClick={() => setEmailPreview(null)}>
+            <div role="dialog" aria-modal="true" aria-label="Email preview" className="bg-white dark:bg-slate-800 rounded-2xl shadow-xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden" onClick={e => e.stopPropagation()}>
+              <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-700">
+                <div className="min-w-0 pr-4">
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">{emailPreview.subject || '(No Subject)'}</h3>
+                  {(emailPreview.recipients || emailPreview.recipient) && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      To: {emailPreview.recipients || emailPreview.recipient}
+                    </p>
+                  )}
+                </div>
+                <button type="button" onClick={() => setEmailPreview(null)} className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <div className="flex-1 bg-white overflow-hidden">
+                <iframe
+                  title="Email Preview"
+                  sandbox=""
+                  srcDoc={emailPreview.content || emailPreview.html || ''}
+                  className="w-full h-[65vh] border-0"
+                />
+              </div>
+            </div>
+          </div>
+        </DialogA11y>
+      )}
     </div>
   );
 }

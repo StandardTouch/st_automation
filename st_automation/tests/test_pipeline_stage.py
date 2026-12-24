@@ -60,8 +60,8 @@ class TestStage(unittest.TestCase):
 		o = {"status": "Awaiting Response", "comm_state": "none"}
 		self.assertIn("Offer draft", labels(status="Accepted", offer=o))
 		o["comm_state"] = "queued"
-		self.assertEqual(stage(status="Accepted", offer=o), "selected")
-		self.assertIn("Offer queued", labels(status="Accepted", offer=o))
+		self.assertEqual(stage(status="Accepted", offer=o), "offer_sent")
+		self.assertIn("Awaiting response", labels(status="Accepted", offer=o))
 		o["comm_state"] = "failed"
 		self.assertIn("Offer email failed", labels(status="Accepted", offer=o))
 
