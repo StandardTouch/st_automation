@@ -1,7 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, fireEvent, waitFor } from '@testing-library/react';
-import { renderWithToast } from './helpers.jsx';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ToastProvider } from '../../src/components/common/Toast';
 
 const callApi = vi.fn();
@@ -34,7 +33,7 @@ beforeEach(() => callApi.mockReset().mockResolvedValue({ data: [] }));
 
 describe('decision notes do not leak between candidates', () => {
   it('cancel clears the typed note', async () => {
-    renderWithToast(modal(A));
+    render(modal(A));
     await openReject();
     fireEvent.change(notesBox(), { target: { value: 'secret about one' } });
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -43,7 +42,7 @@ describe('decision notes do not leak between candidates', () => {
   });
 
   it('switching to another candidate with the dialog open shows an empty, closed dialog', async () => {
-    const { rerender } = renderWithToast(modal(A));
+    const { rerender } = render(modal(A));
     await openReject();
     fireEvent.change(notesBox(), { target: { value: 'secret about one' } });
     rerender(modal(B));
@@ -53,7 +52,7 @@ describe('decision notes do not leak between candidates', () => {
   });
 
   it('closing the panel and opening another candidate starts clean', async () => {
-    const { rerender } = renderWithToast(modal(A));
+    const { rerender } = render(modal(A));
     await openReject();
     fireEvent.change(notesBox(), { target: { value: 'secret about one' } });
     rerender(modal(A, false));

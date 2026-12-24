@@ -515,7 +515,8 @@ export function ApplicantDetailModal({
         </div>
 
         {/* Rejection reason */}
-        {!readOnly && applicant.stage === 'Rejected' && (
+        {/* The Notes & Decisions card already shows the reason when it is there; keep this as the fallback. */}
+        {!readOnly && applicant.stage === 'Rejected' && !stageNotes.some((n) => n.stage === 'Rejected') && (
           <div className="bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 rounded-2xl p-4">
             <span className="text-caption font-bold text-rose-700 dark:text-rose-300 block mb-1">Reason for rejection</span>
             <p className="text-sm text-gray-900 dark:text-slate-50 whitespace-pre-wrap">{applicant.rejection_reason || 'No reason was recorded.'}</p>
