@@ -235,6 +235,8 @@ def get_pipeline(job_opening=None, search=None, company=None):
 			}
 			board[pstage].append(app)
 
+		_name_the_rejecter(board.get("rejected") or [])
+
 		return success_response({
 			"stages": stages,
 			"board": board,
@@ -349,6 +351,30 @@ def _pipeline_facts(applicants):
 	):
 		facts[c.reference_name]["selected_decision"] = True
 	return facts
+
+
+def _name_the_rejecter(cards):
+	"""'Rejected by us' becomes 'Rejected by <name>' where the rejection comment tells who did it.
+	One query for the whole column; a card with no such comment keeps the generic label."""
+	cards = [c for c in cards if any(b["label"] == "Rejected by us" for b in c.get("pipeline_badges", []))]
+	if not cards:
+		return
+	who = {}
+	for c in frappe.get_all(
+		"Comment",
+		filters={"reference_doctype": "Job Applicant", "reference_name": ["in", [c.name for c in cards]], "comment_type": "Comment", "content": ["like", "%Hiring Decision: REJECTED%"]},
+		fields=["reference_name", "owner"], order_by="creation asc",
+	):
+		who[c.reference_name] = c.owner  # newest wins
+	names = {u.name: u.full_name for u in frappe.get_all("User", filters={"name": ["in", list(set(who.values()))]}, fields=["name", "full_name"])} if who else {}
+	for c in cards:
+		owner = who.get(c.name)
+		if not owner or owner == "Guest":
+			continue
+		label = f"Rejected by {names.get(owner) or owner}"
+		for b in c["pipeline_badges"]:
+			if b["label"] == "Rejected by us":
+				b["label"] = label
 
 
 def _mime_to_preview(raw):
@@ -592,9 +618,12 @@ def _stage_dates(applicant_id, employee=None):
 		out["selected"] = d
 	offers = frappe.get_all("Job Offer", filters={"job_applicant": applicant_id, "docstatus": ["!=", 2]}, fields=["name", "status", "modified"], order_by="creation desc")
 	if offers:
-		sent = first("Communication", {"reference_doctype": "Job Offer", "reference_name": ["in", [o.name for o in offers]], "sent_or_received": "Sent", "subject": ["like", "Offer of Employment%"]})
+		# The offer email is filed on the Job Offer when sent from Offer Letters, and on the candidate when sent from the profile.
+		sent = [first("Communication", {"reference_doctype": dt, "reference_name": ["in", names], "sent_or_received": "Sent", "subject": ["like", "Offer of Employment%"]})
+			for dt, names in (("Job Offer", [o.name for o in offers]), ("Job Applicant", [applicant_id]))]
+		sent = [x for x in sent if x]
 		if sent:
-			out["offer_sent"] = sent
+			out["offer_sent"] = min(sent, key=get_datetime)
 		accepted = next((o for o in offers if o.status == "Accepted"), None)
 		if accepted:
 			out["offer_accepted"] = accepted.modified  # no history table: the offer's last change is when it was accepted

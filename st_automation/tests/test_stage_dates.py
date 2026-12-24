@@ -32,7 +32,8 @@ def run(comments=(), interviews=(), feedback=(), fb_comments=(), offers=(), offe
 		if doctype == "Job Offer":
 			return [NS(name=n, status=s, modified=m) for n, s, m in offers]
 		if doctype == "Communication":
-			return [{"creation": c} for c in sorted(offer_comms)][: limit or None]
+			mine = [c for dt, c in offer_comms if dt == filters["reference_doctype"]]
+			return [{"creation": c} for c in sorted(mine)][: limit or None]
 		raise AssertionError(doctype)
 
 	def get_value(doctype, name, field=None):
@@ -51,7 +52,7 @@ class TestStageDates(unittest.TestCase):
 		d = run(
 			comments=[("Stage: Shortlisted", T(2), "Info"), ("Hiring Decision: SELECTED. ok", T(10), "Comment")],
 			interviews=[("I2", T(6)), ("I1", T(5))], feedback=[T(8), T(9)],
-			offers=[("O1", "Accepted", T(22))], offer_comms=[T(20)], employee_created=T(24),
+			offers=[("O1", "Accepted", T(22))], offer_comms=[("Job Offer", T(20))], employee_created=T(24),
 		)
 		self.assertEqual(d, {"applied": T(1), "shortlisted": T(2), "interview_scheduled": T(5), "interview_completed": T(9), "selected": T(10), "offer_sent": T(20), "offer_accepted": T(22), "hired": T(24)})
 
@@ -91,7 +92,15 @@ class TestStageDates(unittest.TestCase):
 		self.assertNotIn("offer_accepted", d)
 
 	def test_declined_offer_has_no_accepted_date(self):
-		self.assertNotIn("offer_accepted", run(offers=[("O1", "Rejected", T(15))], offer_comms=[T(14)]))
+		self.assertNotIn("offer_accepted", run(offers=[("O1", "Rejected", T(15))], offer_comms=[("Job Offer", T(14))]))
+
+	def test_offer_email_filed_on_the_candidate_counts_too(self):
+		d = run(offers=[("O1", "Awaiting Response", T(15))], offer_comms=[("Job Applicant", T(18))])
+		self.assertEqual(d["offer_sent"], T(18))
+
+	def test_earliest_offer_email_wins_across_both_places(self):
+		d = run(offers=[("O1", "Awaiting Response", T(15))], offer_comms=[("Job Applicant", T(18)), ("Job Offer", T(16))])
+		self.assertEqual(d["offer_sent"], T(16))
 
 	def test_no_employee_means_no_hired_date(self):
 		self.assertNotIn("hired", run(offers=[("O1", "Accepted", T(15))]))

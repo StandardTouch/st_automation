@@ -1,21 +1,14 @@
 import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
 import { DialogA11y } from './DialogA11y';
+import { useEscapeClose } from './useEscapeClose';
 
 export function SlideOver({ isOpen, onClose, title, subtitle, children, width = 'max-w-3xl' }) {
+  useEscapeClose(isOpen, onClose);
   useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && isOpen) onClose();
-    };
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-      window.addEventListener('keydown', handleKeyDown);
-    }
-    return () => {
-      document.body.style.overflow = 'unset';
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen, onClose]);
+    if (isOpen) document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = 'unset'; };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

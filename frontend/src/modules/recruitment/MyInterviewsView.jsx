@@ -106,7 +106,10 @@ export function MyInterviewsView({ interviews: allInterviews = [], onOpenFeedbac
                     </Button>
                   )}
                   {['Completed', 'Cleared', 'Rejected', 'Under Review'].includes(item.status) ? (
-                    <Badge variant="success">Feedback submitted</Badge>
+                    <span data-testid="feedback-done" className="inline-flex items-center gap-1.5 px-1 text-sm font-semibold text-emerald-700 dark:text-emerald-400">
+                      <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                      Feedback submitted
+                    </span>
                   ) : (
                     <Button
                       size="sm"
