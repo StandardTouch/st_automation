@@ -703,7 +703,7 @@ def create_loan_and_disburse(employee, amount, tenure_months, monthly_repayment_
 		loan_doc.repayment_periods = tenure
 		loan_doc.monthly_repayment_amount = safe_float(monthly_repayment_amount)
 		loan_doc.is_term_loan = 1
-		loan_doc.repayment_start_date = frappe.utils.today()
+		loan_doc.repayment_start_date = frappe.utils.get_first_day(frappe.utils.add_months(disb_date, 1))
 		loan_doc.moratorium_tenure = moratorium
 		if hasattr(loan_doc, "repay_from_salary"):
 			loan_doc.repay_from_salary = 1
