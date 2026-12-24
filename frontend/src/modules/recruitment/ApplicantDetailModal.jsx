@@ -20,6 +20,15 @@ import { confirmAction } from '../../components/common/ConfirmDialog';
 import { OnboardDialog } from './OnboardDialog';
 import { AcceptOfferDialog } from './AcceptOfferDialog';
 
+// "24 Dec" (with the year when it is not this year). Server times look like "2026-12-24 13:02:38.006213".
+export function shortStageDate(value) {
+  if (!value) return '';
+  const d = new Date(String(value).slice(0, 19).replace(' ', 'T'));
+  if (Number.isNaN(d.getTime())) return '';
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) });
+}
+
 export function ApplicantDetailModal({
   reloadKey,
   isOpen,
@@ -295,6 +304,16 @@ export function ApplicantDetailModal({
   const [isSendingOffer, setIsSendingOffer] = useState(false);
   const [isOnboardOpen, setIsOnboardOpen] = useState(false);
   const [isAcceptOpen, setIsAcceptOpen] = useState(false);
+  // Board cards do not carry the dates; the profile loads them. Keyed by candidate so a stale answer never shows on the next one.
+  const [fetchedDates, setFetchedDates] = useState({ name: null, dates: null });
+  useEffect(() => {
+    if (!isOpen || !applicant?.name || applicant.read_only || applicant.stage_dates) return undefined;
+    let cancelled = false;
+    callApi('st_automation.api.recruitment.get_applicant_details', { applicant_id: applicant.name }, 'GET')
+      .then((res) => { if (!cancelled) setFetchedDates({ name: applicant.name, dates: res.data?.stage_dates || null }); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isOpen, applicant?.name, applicant?.pipeline_stage, applicant?.read_only, applicant?.stage_dates]);
   const [isUploadingContract, setIsUploadingContract] = useState(false);
   const [contractError, setContractError] = useState('');
 
@@ -507,6 +526,8 @@ export function ApplicantDetailModal({
           ];
           const stage = applicant.pipeline_stage || (applicant.stage === 'Accepted' ? 'selected' : applicant.stage === 'Replied' ? 'shortlisted' : 'applied');
           const isArchived = stage === 'rejected' || stage === 'bench';
+          const dates = applicant.stage_dates || (fetchedDates.name === applicant.name ? fetchedDates.dates : null);
+          const stepDate = (id) => shortStageDate(dates?.[id]);
           const activeIdx = STEPS.findIndex((s) => s.id === stage);
           return (
             <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl p-4 shadow-sm">
@@ -547,6 +568,11 @@ export function ApplicantDetailModal({
                         >
                           {step.label}
                         </span>
+                        {(done || current) && stepDate(step.id) && (
+                          <span data-testid={`step-date-${step.id}`} className="mt-0.5 text-[10px] leading-tight text-gray-500 dark:text-slate-400">
+                            {stepDate(step.id)}
+                          </span>
+                        )}
                       </div>
                       {idx < STEPS.length - 1 && (
                         <div
@@ -914,7 +940,7 @@ export function ApplicantDetailModal({
               </div>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="text-xs text-gray-500 dark:text-slate-400">Upload the signed copy if you have it. You can onboard the employee without it.</p>
+                <p className="text-xs text-gray-500 dark:text-slate-400">{applicant.pipeline_stage === 'hired' ? 'Upload the signed copy if you have it.' : 'Upload the signed copy if you have it. You can onboard the employee without it.'}</p>
                 <label className="text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-slate-200 cursor-pointer hover:bg-gray-200 dark:hover:bg-slate-600">
                   {isUploadingContract ? 'Uploading...' : 'Upload signed contract'}
                   <input type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" className="hidden" disabled={isUploadingContract} onChange={handleContractUpload} />

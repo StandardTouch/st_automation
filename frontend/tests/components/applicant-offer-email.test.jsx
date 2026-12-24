@@ -27,7 +27,7 @@ const staff = {
 };
 const modal = (applicant) => <ApplicantDetailModal isOpen onClose={() => {}} applicant={applicant} />;
 
-beforeEach(() => callApi.mockReset());
+beforeEach(() => { callApi.mockReset().mockResolvedValue({ data: [] }); });
 
 describe('applicant modal hooks', () => {
   it('does not crash when the applicant arrives after first render (hook order)', () => {

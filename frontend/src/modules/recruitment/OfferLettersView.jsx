@@ -475,29 +475,30 @@ export function OfferLettersView({
                             {offer.status || 'Draft'}
                           </span>
                         )}
+                        <div className="mt-1.5 empty:hidden">
+                            {offer.status === 'Accepted' && (
+                              offer.employee ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800">
+                                  <UserCheck className="h-3.5 w-3.5" />
+                                  Onboarded ({offer.employee})
+                                </span>
+                              ) : isHR && (
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  icon={UserCheck}
+                                  isLoading={onboardingOffer === offer.name}
+                                  disabled={Boolean(onboardingOffer)}
+                                  onClick={() => setOnboardTarget(offer)}
+                                >
+                                  Onboard Employee
+                                </Button>
+                              )
+                            )}
+                        </div>
                       </td>
                       <td className="py-4 px-3 text-right">
-                        <div className="flex flex-wrap items-center justify-end gap-2">
-                          {offer.status === 'Accepted' && (
-                            offer.employee ? (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-400 dark:border-emerald-800">
-                                <UserCheck className="h-3.5 w-3.5" />
-                                Onboarded ({offer.employee})
-                              </span>
-                            ) : isHR && (
-                              <Button
-                                variant="primary"
-                                size="sm"
-                                icon={UserCheck}
-                                isLoading={onboardingOffer === offer.name}
-                                disabled={Boolean(onboardingOffer)}
-                                onClick={() => setOnboardTarget(offer)}
-                              >
-                                Onboard Employee
-                              </Button>
-                            )
-                          )}
-
+                        <div className="flex flex-nowrap items-center justify-end gap-2 whitespace-nowrap">
                           <Button
                             variant="secondary"
                             size="sm"

@@ -554,6 +554,57 @@ def _recent_applicant_emails(applicant_id, within_seconds=None, limit=30):
 	return sent[:limit]
 
 
+def _stage_dates(applicant_id, employee=None):
+	"""When the candidate reached each pipeline step, from the records that already exist.
+	{step_id: datetime}. A step with no reliable record is left out, never guessed."""
+	from frappe.utils import get_datetime
+
+	out = {}
+	created = frappe.db.get_value("Job Applicant", applicant_id, "creation")
+	if created:
+		out["applied"] = created
+
+	def first(doctype, filters, field="creation", order="asc"):
+		rows = frappe.get_all(doctype, filters=filters, fields=[field], order_by=f"{field} {order}", limit=1)
+		return rows[0][field] if rows else None
+
+	def comment_date(prefix, order="asc"):
+		for c in frappe.get_all("Comment", filters={"reference_doctype": "Job Applicant", "reference_name": applicant_id},
+				fields=["content", "creation", "comment_type"], order_by=f"creation {order}"):
+			if c.comment_type in ("Comment", "Info") and html.unescape(c.content or "").strip().startswith(prefix):
+				return c.creation
+		return None
+
+	d = comment_date("Stage: Shortlisted") or comment_date("Shortlisted by HR.")
+	if d:
+		out["shortlisted"] = d
+	ivs = frappe.get_all("Interview", filters={"job_applicant": applicant_id, "docstatus": ["!=", 2]}, fields=["name", "creation"], order_by="creation asc")
+	if ivs:
+		out["interview_scheduled"] = ivs[0].creation
+		names = [i.name for i in ivs]
+		fb = [first("Interview Feedback", {"interview": ["in", names], "docstatus": ["!=", 2]}, order="desc")]
+		fb.append(first("Comment", {"reference_doctype": "Interview", "reference_name": ["in", names], "comment_type": "Comment", "content": ["like", "Feedback from %"]}, order="desc"))
+		fb = [x for x in fb if x]
+		if fb:
+			out["interview_completed"] = max(fb, key=get_datetime)
+	d = comment_date("Hiring Decision: SELECTED.", "desc")
+	if d:
+		out["selected"] = d
+	offers = frappe.get_all("Job Offer", filters={"job_applicant": applicant_id, "docstatus": ["!=", 2]}, fields=["name", "status", "modified"], order_by="creation desc")
+	if offers:
+		sent = first("Communication", {"reference_doctype": "Job Offer", "reference_name": ["in", [o.name for o in offers]], "sent_or_received": "Sent", "subject": ["like", "Offer of Employment%"]})
+		if sent:
+			out["offer_sent"] = sent
+		accepted = next((o for o in offers if o.status == "Accepted"), None)
+		if accepted:
+			out["offer_accepted"] = accepted.modified  # no history table: the offer's last change is when it was accepted
+	if employee:
+		d = frappe.db.get_value("Employee", employee, "creation")
+		if d:
+			out["hired"] = d
+	return out
+
+
 def _offer_letter_on_file(applicant_id):
 	"""Newest file attached to one of the candidate's Job Offers (the offer letter HR
 	created or sent before), or None. The candidate's resume is never an offer letter."""
@@ -689,6 +740,7 @@ def shortlist_and_notify(applicant_id, notes=None):
 		doc.booking_token_expiry = None
 		if notes:
 			doc.add_comment("Comment", f"Shortlisted by HR. Notes: {notes}")
+		doc.add_comment("Info", "Stage: Shortlisted")  # dated record for the profile's progress bar, even when no note was typed
 		doc.save(ignore_permissions=True)
 		frappe.db.commit()
 
@@ -1220,6 +1272,8 @@ def get_applicant_details(applicant_id):
 			emp_name = frappe.db.get_value("Employee", {"personal_email": doc.email_id}, "name") or frappe.db.get_value("Employee", {"company_email": doc.email_id}, "name")
 			if emp_name:
 				applicant["employee"] = emp_name
+		if is_staff:
+			applicant["stage_dates"] = {k: str(v) for k, v in _stage_dates(doc.name, applicant.get("employee")).items()}
 
 		if not is_staff:
 			# Interviewers get the profile and CV only: no booking token, decisions,
