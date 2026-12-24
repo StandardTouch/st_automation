@@ -416,10 +416,10 @@ def _check_and_update_boarding_status(project_name):
                 ob_doc = frappe.get_doc("Employee Onboarding", onb)
                 emp_email = frappe.db.get_value("Employee", ob_doc.employee, "personal_email") or frappe.db.get_value("Employee", ob_doc.employee, "company_email")
                 if emp_email:
-                    completed_sub = f"🎉 Onboarding Completed! Welcome to Standard Touch — {ob_doc.employee_name}"
+                    completed_sub = f"Onboarding Completed - Welcome to Standard Touch — {ob_doc.employee_name}"
                     completed_msg = f"""
                     <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
-                        <h2 style="color: #10b981; margin-top: 0;">🎉 Congratulations & Welcome Aboard!</h2>
+                        <h2 style="color: #10b981; margin-top: 0;">Congratulations & Welcome Aboard!</h2>
                         <p>Hi {ob_doc.employee_name},</p>
                         <p>All activities and requirements in your onboarding pipeline have been <strong>100% successfully completed</strong>!</p>
                         <div style="background-color: #f0fdf4; border: 1px solid #bbf7d0; padding: 16px; border-radius: 6px; margin: 20px 0;">

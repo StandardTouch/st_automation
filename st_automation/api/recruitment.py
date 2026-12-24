@@ -805,11 +805,11 @@ def book_slot(token, slot_datetime, interviewer=None):
 				subject = f"Confirmed: Interview for {doc.job_title or 'Position'} — Standard Touch"
 				message = f"""
 				<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
-					<h2 style="color: #10b981; margin-top: 0;">✓ Interview Confirmed!</h2>
+					<h2 style="color: #10b981; margin-top: 0;">Interview Confirmed</h2>
 					<p>Hi {doc.applicant_name},</p>
 					<p>Your interview for <strong>{doc.job_title or 'Position'}</strong> is confirmed for:</p>
 					<div style="background-color: #f1f5f9; padding: 16px; border-radius: 6px; margin: 20px 0; border-left: 4px solid #4f46e5;">
-						<p style="margin: 0; font-size: 16px; font-weight: bold; color: #1e293b;">📅 {formatted_time}</p>
+						<p style="margin: 0; font-size: 16px; font-weight: bold; color: #1e293b;">{formatted_time}</p>
 					</div>
 					<p>Our team will meet with you at the scheduled time. If you need to make any adjustments, please reply to this email.</p>
 					<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
@@ -1033,7 +1033,7 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 				clean_notes = frappe.utils.strip_html(custom_notes.strip()).replace("\n", "<br/>")
 				notes_block = f"""
 				<div style="background-color: #fef3c7; padding: 14px; border-radius: 6px; margin: 16px 0; border-left: 4px solid #f59e0b;">
-				  <p style="margin: 0; font-weight: bold; color: #92400e;">📝 Special Instructions / Agenda:</p>
+				  <p style="margin: 0; font-weight: bold; color: #92400e;">Special Instructions / Agenda:</p>
 				  <p style="margin: 6px 0 0 0; color: #78350f;">{clean_notes}</p>
 				</div>
 				"""
@@ -1050,11 +1050,11 @@ def schedule_interview_round(applicant_id, round_number, interviewers, scheduled
 
 				message = f"""
 				<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 8px;">
-				  <h2 style="color: #4f46e5; margin-top: 0;">📅 Interview Assigned – {round_name}</h2>
+				  <h2 style="color: #4f46e5; margin-top: 0;">Interview Assigned – {round_name}</h2>
 				  <p>Hi {emp_name},</p>
 				  <p>You have been assigned to conduct an interview with <strong>{doc.applicant_name}</strong> for the position of <strong>{doc.job_title or 'the open role'}</strong>.</p>
 				  <div style="background-color: #f1f5f9; padding: 16px; border-radius: 6px; margin: 20px 0; border-left: 4px solid #4f46e5;">
-				    <p style="margin: 0; font-weight: bold;">🕐 {format_datetime(scheduled_time)}</p>
+				    <p style="margin: 0; font-weight: bold;">{format_datetime(scheduled_time)}</p>
 				  </div>
 				  {notes_block}
 				  <p>After the interview, please click the link below to submit your feedback:</p>
