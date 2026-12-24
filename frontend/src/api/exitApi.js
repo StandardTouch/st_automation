@@ -40,5 +40,8 @@ export const exitApi = {
     callApi('st_automation.api.exit.preview_exit_documents', { separation }, 'GET'),
 
   sendExitDocuments: (separation, taskName) =>
-    callApi('st_automation.api.exit.send_exit_documents', { separation, task_name: taskName })
+    callApi('st_automation.api.exit.send_exit_documents', { separation, task_name: taskName }),
+
+  getExitEmails: (separation) =>
+    callApi('st_automation.api.exit.get_exit_emails', { separation }, 'GET')
 };

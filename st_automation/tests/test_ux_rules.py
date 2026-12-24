@@ -176,11 +176,13 @@ class TestRunPayrollEnforcesRulesServerSide(unittest.TestCase):
 
 	def run_it(self, result, get_doc_raises=False, **kwargs):
 		fake = mock.MagicMock()
+		fake.db.sql.return_value = []
 		if get_doc_raises:
 			fake.get_doc.side_effect = RuntimeError("reached payroll side effects")
 		with mock.patch.object(payroll, "frappe", fake), \
 			mock.patch.object(payroll, "_assert_hr_admin"), \
-			mock.patch.object(payroll, "_fetch_payroll_eligibility", return_value=result):
+			mock.patch.object(payroll, "_fetch_payroll_eligibility", return_value=result), \
+			mock.patch("erpnext.accounts.utils.get_fiscal_year", return_value=("2026", "2026-01-01", "2026-12-31")):
 			res = payroll.run_payroll_and_report("Acme", START, END, **kwargs)
 		return res, fake
 
@@ -266,6 +268,7 @@ class TestBulkAssignEntryPointNeverWritesWithoutConfirmation(unittest.TestCase):
 	def call(self, **kwargs):
 		rows = [{"employee": "E1", "salary_structure": "Basic", "base": 30000, "from_date": "2026-11-01"}]
 		fake = mock.MagicMock()
+		fake.db.sql.return_value = []
 		fake.get_all.side_effect = [["Basic"], [{"name": "E1"}]]
 		fake.db.sql.return_value = []
 		with mock.patch.object(payroll, "frappe", fake), mock.patch.object(payroll, "_assert_hr_admin"):
@@ -297,6 +300,7 @@ class TestBulkAssignEntryPointNeverWritesWithoutConfirmation(unittest.TestCase):
 	def test_batch_over_200_rows_is_refused_before_any_query(self):
 		rows = [{"employee": f"E{i}", "salary_structure": "Basic", "base": 1, "from_date": "2026-11-01"} for i in range(201)]
 		fake = mock.MagicMock()
+		fake.db.sql.return_value = []
 		with mock.patch.object(payroll, "frappe", fake), mock.patch.object(payroll, "_assert_hr_admin"):
 			res = payroll.bulk_assign_salary_structure(json.dumps(rows), "Acme", dry_run=0, confirmed=1)
 		self.assertEqual(res.get("status"), "error")
@@ -306,6 +310,7 @@ class TestBulkAssignEntryPointNeverWritesWithoutConfirmation(unittest.TestCase):
 	def test_exactly_200_rows_is_accepted_for_validation(self):
 		rows = [{"employee": f"E{i}", "salary_structure": "Basic", "base": 1, "from_date": "2026-11-01"} for i in range(200)]
 		fake = mock.MagicMock()
+		fake.db.sql.return_value = []
 		fake.get_all.side_effect = [["Basic"], [{"name": f"E{i}"} for i in range(200)]]
 		fake.db.sql.return_value = []
 		with mock.patch.object(payroll, "frappe", fake), mock.patch.object(payroll, "_assert_hr_admin"):
@@ -316,6 +321,7 @@ class TestBulkAssignEntryPointNeverWritesWithoutConfirmation(unittest.TestCase):
 	def test_failure_midway_rolls_back_and_commits_nothing(self):
 		rows = [{"employee": f"E{i}", "salary_structure": "Basic", "base": 5, "from_date": "2026-11-01"} for i in (1, 2)]
 		fake = mock.MagicMock()
+		fake.db.sql.return_value = []
 		fake.get_all.side_effect = [["Basic"], [{"name": "E1"}, {"name": "E2"}]]
 		fake.db.sql.return_value = []
 		docs = [mock.MagicMock(), mock.MagicMock()]
@@ -345,10 +351,12 @@ class TestFeedbackConflictRule(unittest.TestCase):
 	def submit(self, rating, rec, explanation=None):
 		interview = mock.MagicMock()
 		interview.name = "INT-1"
+		interview.interview_details = [mock.MagicMock(interviewer="hr@example.com")]
 		fake = mock.MagicMock()
+		fake.db.sql.return_value = []
 		fake.get_doc.return_value = interview
 		fake.session.user = "hr@example.com"
-		fake.get_all.return_value = []
+		fake.get_all.return_value = [mock.MagicMock(interviewer="hr@example.com")]
 		fake.get_roles.return_value = ["HR Manager"]
 		fake.db.exists.return_value = False
 		with mock.patch.object(recruitment, "frappe", fake):

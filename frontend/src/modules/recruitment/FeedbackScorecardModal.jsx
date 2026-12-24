@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Star, CheckCircle, ThumbsUp, ThumbsDown, Clock, ShieldCheck } from 'lucide-react';
 import { Modal } from '../../components/common/Modal';
 import { Button } from '../../components/common/Button';
@@ -12,6 +12,15 @@ export function FeedbackScorecardModal({ isOpen, onClose, interview, onSubmitFee
   const [commRating, setCommRating] = useState(0);
   const [comments, setComments] = useState('');
   const [conflictExplanation, setConflictExplanation] = useState('');
+
+  useEffect(() => {
+    setRating(0);
+    setRecommendation('');
+    setTechRating(0);
+    setCommRating(0);
+    setComments('');
+    setConflictExplanation('');
+  }, [interview, isOpen]);
 
   if (!interview) return null;
 

@@ -437,9 +437,15 @@ def send_standardtouch_offer_letter(offer_name):
 		)
 
 		# A resend must not undo a decision the candidate already made (BUG-09).
-		if offer.status not in ("Accepted", "Rejected"):
-			offer.status = "Awaiting Response"
+		if offer.docstatus == 0:
+			if offer.status not in ("Accepted", "Rejected"):
+				offer.status = "Awaiting Response"
+			offer.flags.ignore_permissions = True
 			offer.save(ignore_permissions=True)
+			offer.submit()
+			frappe.db.commit()
+		elif offer.status not in ("Accepted", "Rejected"):
+			frappe.db.set_value("Job Offer", offer.name, "status", "Awaiting Response")
 			frappe.db.commit()
 
 		return success_response(message=f"Offer letter successfully sent to {offer.applicant_email}!")
@@ -631,12 +637,11 @@ def onboard_from_offer(offer_name, assign_leaves=1, create_user=1, assign_depart
 		finally:
 			frappe.flags.ignore_permissions = False
 
-		# Link employee back to offer. Employee hooks may have touched the offer, so reload first
-		# or Frappe reports "modified after you opened it" even though everything worked (RT3-05).
-		offer.reload()
-		offer.employee = emp.name
-		offer.status = "Accepted"
-		offer.save(ignore_permissions=True)
+		# Link employee back to offer via db.set_value so submitted Job Offers don't raise UpdateAfterSubmitError.
+		frappe.db.set_value("Job Offer", offer.name, {
+			"employee": emp.name,
+			"status": "Accepted",
+		})
 
 		# Also update Job Applicant status if linked
 		if getattr(offer, "job_applicant", None) and frappe.db.exists("Job Applicant", offer.job_applicant):

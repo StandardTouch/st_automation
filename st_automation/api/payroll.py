@@ -1055,6 +1055,7 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 		payroll_entry.end_date = end_date
 		payroll_entry.payroll_frequency = "Monthly"
 		payroll_entry.posting_date = end_date
+		payroll_entry.currency = company_doc.default_currency
 		payroll_entry.exchange_rate = 1.0
 		payroll_entry.payroll_payable_account = company_doc.default_payroll_payable_account
 		if cost_center:

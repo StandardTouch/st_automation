@@ -191,9 +191,11 @@ export function ApplicantDetailModal({
     if (isOpen && applicant?.name) {
       setSentEmails([]);
       setExpandedEmail(null);
-      loadEmails();
+      if (!applicant.read_only) {
+        loadEmails();
+      }
     }
-  }, [isOpen, applicant?.name, applicant?.stage]);
+  }, [isOpen, applicant?.name, applicant?.stage, applicant?.read_only]);
 
   // Notes and decisions HR typed in the shortlist / select / bench / reject dialogs, by stage.
   const [stageNotes, setStageNotes] = useState([]);
@@ -1403,9 +1405,48 @@ export function ApplicantDetailModal({
             </p>
 
             <div>
-              <label className="block text-sm font-bold text-gray-700 dark:text-slate-200 mb-1.5">
-                Offer Letter Attachment *
-              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <label className="block text-sm font-bold text-gray-700 dark:text-slate-200">
+                  Offer Letter Attachment *
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!applicant?.name) return;
+                      try {
+                        const res = await callApi('st_automation.api.recruitment.get_applicant_details', { applicant_id: applicant.name }, 'GET');
+                        const file = res.data?.offer_letter_file || null;
+                        setOfferFileOnRecord(file);
+                        setUseExistingAttachment(Boolean(file));
+                        if (file) {
+                          setOfferLetterFile(null);
+                          if (offerFileInputRef.current) offerFileInputRef.current.value = '';
+                          addToast(`Fetched offer letter: ${file.file_name}`, 'success');
+                        } else {
+                          addToast('No created offer letter found for this candidate.', 'error');
+                        }
+                      } catch {
+                        addToast('Failed to fetch created offer letter.', 'error');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-gray-100 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-200 transition-colors cursor-pointer"
+                  >
+                    <RefreshCcw className="h-3 w-3" />
+                    Fetch from Created Offer Letter
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.open('/hr-ops#/offer-letters', '_blank', 'noopener,noreferrer');
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg border border-accent/30 bg-accent/10 hover:bg-accent/20 text-accent transition-colors cursor-pointer"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    Create Offer Letter
+                  </button>
+                </div>
+              </div>
 
               {offerFileOnRecord && useExistingAttachment ? (
                 <div className="p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-800/40 bg-emerald-50/70 dark:bg-emerald-950/20 space-y-2.5">
