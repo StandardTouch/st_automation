@@ -6,10 +6,12 @@ import {
 import { AssignSalaryStructureModal } from './AssignSalaryStructureModal';
 import { Button } from '../../components/common/Button';
 import { Badge } from '../../components/common/Badge';
-import { formatCurrency } from '../../api/client';
+import { money } from './money';
 import { payrollApi } from '../../api/payrollApi';
 
-const NO_ELIGIBILITY = { loading: false, error: '', eligible: [], excluded: [], notApplicable: [], pending: [], draftBlock: null, payroll: null, snapshot: '' };
+const NO_ELIGIBILITY = { loading: false, error: '', eligible: [], excluded: [], notApplicable: [], pending: [], payroll: null, job: null, snapshot: '' };
+
+const isActive = (job) => job?.status === 'queued' || job?.status === 'running';
 
 // One reading of the eligibility response, used for the first load and the re-check.
 const toEligibility = (data = {}) => ({
@@ -18,7 +20,7 @@ const toEligibility = (data = {}) => ({
   excluded: data.excluded || [],
   notApplicable: data.not_applicable || [],
   pending: data.pending || (data.eligible || []).map((e) => e.name),
-  draftBlock: data.draft_block || null,
+  job: data.job || null,
   payroll: data.payroll || null,
   snapshot: data.snapshot || '',
 });
@@ -56,7 +58,9 @@ export function RunPayrollWizard({
   const starting = useRef(false); // a double click must not send a second request
   const [periodConfirmed, setPeriodConfirmed] = useState(false);
   const [showIncluded, setShowIncluded] = useState(false);
+  const [job, setJob] = useState(null); // a long run continues in the background on the server
   const [step, setStep] = useState(1); // 1: Ready to run, 2: Running, 3: Review
+  const [progress, setProgress] = useState(null);
   const [result, setResult] = useState(null);
   const [activeReportTab, setActiveReportTab] = useState('success');
   const [isAssignStructureOpen, setIsAssignStructureOpen] = useState(false);
@@ -71,12 +75,22 @@ export function RunPayrollWizard({
     setEligibility({ ...NO_ELIGIBILITY, loading: true });
     setStep(1); // a review of another company or period must not stay on screen
     setResult(null);
+    setJob(null);
     setChangedNotice('');
     setAckPartial(false);
     setPeriodConfirmed(false);
     payrollApi.getPayrollEligibility(company, startDate, endDate)
       .then((res) => {
-        if (!cancelled) setEligibility(toEligibility(res.data));
+        if (cancelled) return;
+        const loaded = toEligibility(res.data);
+        setEligibility(loaded);
+        const last = loaded.job?.start_date === startDate ? loaded.job : null;
+        if (isActive(last)) { // started earlier, here or by someone else
+          setJob(last);
+          setStep(2);
+        } else if (last?.status === 'failed' && loaded.pending.length > 0) {
+          setChangedNotice(`The last run failed and saved nothing: ${last.error}`);
+        }
       })
       .catch((err) => {
         if (!cancelled) setEligibility({ ...NO_ELIGIBILITY, error: err.message || 'Could not load payroll eligibility' });
@@ -84,10 +98,46 @@ export function RunPayrollWizard({
     return () => { cancelled = true; };
   }, [company, startDate, endDate, reloads]);
 
+  // Follow the background run. Leaving or refreshing the page does not stop it.
+  useEffect(() => {
+    if (step !== 2 || !job) return undefined;
+    let cancelled = false;
+    let misses = 0;
+    let timer;
+    const poll = async () => {
+      try {
+        const { data } = await payrollApi.getProgress(company);
+        if (cancelled) return;
+        misses = 0;
+        if (data?.job?.id === job.id && isActive(data.job)) {
+          setProgress(data.job);
+        } else {
+          if (data?.job?.id === job.id && data.result) {
+            openReview(data.result);
+            onRefresh?.();
+          } else {
+            setReloads((n) => n + 1); // failed: step 1 shows the reason
+          }
+          return;
+        }
+      } catch (err) {
+        if (cancelled) return;
+        misses += 1;
+        if (misses >= 5) { setReloads((n) => n + 1); return; }
+      }
+      timer = setTimeout(poll, 2000);
+    };
+    setProgress(job);
+    timer = setTimeout(poll, 1000);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [step, job, company]);
+
+  const otherJob = isActive(eligibility.job) && eligibility.job.start_date !== startDate ? eligibility.job : null;
+  const formatCurrency = (amount) => money(amount, result || undefined);
   const noneAssigned = !eligibility.loading && !eligibility.error && eligibility.eligible.length === 0;
   const partial = !eligibility.loading && eligibility.eligible.length > 0 && eligibility.excluded.length > 0;
   const existing = eligibility.payroll?.total_processed > 0 ? eligibility.payroll : null;
-  const canStart = !eligibility.loading && !eligibility.error && eligibility.pending.length > 0 && !eligibility.draftBlock &&
+  const canStart = !eligibility.loading && !eligibility.error && eligibility.pending.length > 0 && !otherJob &&
     periodConfirmed && (eligibility.excluded.length === 0 || ackPartial);
 
   const monthNames = [
@@ -129,7 +179,8 @@ export function RunPayrollWizard({
         eligibilitySnapshot: eligibility.snapshot,
         acknowledgedExcluded: eligibility.excluded.map((e) => e.name),
       });
-      openReview(response);
+      if (response?.job) setJob(response.job);
+      else openReview(response);
     } catch (err) {
       setReloads((n) => n + 1); // back to step 1 with what the server has now
     }
@@ -278,10 +329,10 @@ export function RunPayrollWizard({
                     Not payable this period ({eligibility.notApplicable.length}): {eligibility.notApplicable.map((e) => `${e.employee_name} (${e.reason})`).join('; ')}
                   </p>
                 )}
-                {eligibility.draftBlock && (
-                  <p data-testid="draft-block" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900">{eligibility.draftBlock}</p>
+                {otherJob && (
+                  <p data-testid="other-job" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900">Payroll for {otherJob.start_date} to {otherJob.end_date} is being prepared for this company. Wait for it to finish.</p>
                 )}
-                {eligibility.pending.length > 0 && !eligibility.draftBlock && (
+                {eligibility.pending.length > 0 && !otherJob && (
                   <label className="flex items-start gap-2 cursor-pointer rounded-xl border border-gray-200 dark:border-slate-700 p-3">
                     <input type="checkbox" data-testid="confirm-period" checked={periodConfirmed} onChange={(e) => setPeriodConfirmed(e.target.checked)} className="mt-1" />
                     <span>I confirm the payroll period is <strong>{monthNames[month]} {year}</strong> ({startDate} to {endDate}).</span>
@@ -322,6 +373,15 @@ export function RunPayrollWizard({
             <p className="text-sm text-brand-grey">
               Calculating earnings, deductions and loan instalments, and preparing draft salary slips...
             </p>
+            {job && progress && (
+              <div data-testid="payroll-progress" role="status" className="space-y-2 pt-2 text-sm text-brand-grey">
+                <div role="progressbar" aria-label="Employees calculated" aria-valuemin={0} aria-valuemax={progress.total || 0} aria-valuenow={progress.done || 0} className="h-2 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-slate-700">
+                  <div className="h-full bg-brand-red transition-all" style={{ width: `${progress.total ? (100 * progress.done) / progress.total : 0}%` }} />
+                </div>
+                <p>{progress.stage}{progress.total ? `: ${progress.done} of ${progress.total} employees` : ''}</p>
+                <p>This runs in the background. You can leave this page and come back.</p>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -343,6 +403,7 @@ export function RunPayrollWizard({
                   </h3>
                   <p data-testid="payroll-counts" className="text-sm text-emerald-800">
                     {result.total_processed} salary slip{result.total_processed === 1 ? '' : 's'}: {slipCounts(result)}.
+                    {result.draft_count > 0 && ' Draft amounts are provisional until official submission.'}
                     {result.pending_count > 0 && ` ${result.pending_count} employee${result.pending_count === 1 ? '' : 's'} still without one.`}
                   </p>
                 </div>
@@ -390,7 +451,7 @@ export function RunPayrollWizard({
             <div className="flex items-start gap-3 p-4 bg-amber-50 border border-amber-300 rounded-2xl">
               <span className="text-2xl">⚠️</span>
               <div>
-                <p className="text-sm font-bold text-amber-800">All salary slips are ₹0.00</p>
+                <p className="text-sm font-bold text-amber-800">All salary slips are {formatCurrency(0)}</p>
                 <p className="text-sm text-amber-700 mt-0.5">
                   Your employees do not have a <strong>Salary Structure</strong> assigned, so there is nothing to pay.
                   Click <strong>"Assign Structure"</strong> at the top right, assign a structure, then re-run payroll.

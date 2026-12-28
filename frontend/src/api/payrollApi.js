@@ -55,6 +55,9 @@ export const payrollApi = {
   getPayrollEligibility: (company, startDate, endDate) =>
     callApi('st_automation.api.payroll.get_payroll_eligibility', { company, start_date: startDate, end_date: endDate }, 'GET'),
 
+  getProgress: (company) =>
+    callApi('st_automation.api.payroll.get_payroll_progress', { company }, 'GET'),
+
   getUnassignedEmployees: (company) =>
     callApi('st_automation.api.payroll.get_unassigned_employees', { company }, 'GET'),
 

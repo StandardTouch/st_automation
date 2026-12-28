@@ -77,9 +77,14 @@ class TestStatusComesFromTheDocument(unittest.TestCase):
 	def test_docstatus_decides(self):
 		self.assertEqual([self.row(docstatus=d)["status"] for d in (0, 1, 2)], ["Draft", "Submitted", "Cancelled"])
 
-	def test_managed_draft_uses_the_projected_loan(self):
-		r = self.row(managed=1, total_loan_repayment=1000, net_pay=29000, st_projected_loan=31000)
-		self.assertEqual((r["loan_repayment"], r["total_deduction"], r["net_pay"], r["held"]), (31000, 31000, -1000, True))
+	def test_row_repeats_the_amounts_of_the_document(self):
+		r = self.row(total_deduction=250, total_loan_repayment=1000, net_pay=28750)
+		self.assertEqual((r["loan_repayment"], r["total_deduction"], r["net_pay"], r["held"]), (1000, 1250, 28750, False))
+
+	def test_calculation_snapshot_follows_every_amount(self):
+		snapshots = {reconcile.calculation_snapshot([self.row(**v)]) for v in (
+			{}, {"gross_pay": 1}, {"total_deduction": 1}, {"total_loan_repayment": 1}, {"net_pay": 1}, {"docstatus": 1})}
+		self.assertEqual(len(snapshots), 6)
 
 	def test_submitted_slip_is_never_held(self):
 		self.assertFalse(self.row(docstatus=1, net_pay=-5)["held"])

@@ -1,0 +1,83 @@
+"""Draft generation in a background worker, for runs that could outlast a web request.
+
+The worker calls the same `drafts.generate`, as the user who started it: roles, User Permissions, the
+confirmed preview and the company lock are all checked again there. Drafts are saved in one
+transaction at the end, so a job either prepared everything it reports or saved nothing. The progress
+kept in Redis is only information. It never decides what exists: that is always read from the documents.
+"""
+import frappe
+from frappe.utils import cint, now_datetime, strip_html, time_diff_in_seconds
+from frappe.utils.background_jobs import is_job_enqueued
+
+from st_automation.payroll import drafts
+from st_automation.payroll.lock import is_locked, payroll_lock
+
+# Rough upper estimates. A loan is slow when Lending has not posted its penalty days yet.
+_SLIP_SECONDS, _LOAN_SECONDS, _WEB_SECONDS = 0.25, 5, 20
+_TIMEOUT = 3600
+_ACTIVE = ("queued", "running")
+
+
+def needed(company, employees):
+	loans = frappe.db.count("Loan", drafts.loan_filters(company, employees)) if frappe.db.exists("DocType", "Loan") else 0
+	return len(employees) * _SLIP_SECONDS + loans * _LOAN_SECONDS > _WEB_SECONDS
+
+
+def _key(company):
+	return f"st_payroll_job|{company}"
+
+
+def _save(job, **values):
+	job.update(values, updated_on=str(now_datetime()))
+	frappe.cache.set_value(_key(job["company"]), job, expires_in_sec=86400)
+	return job
+
+
+def state(company):
+	"""The last job of this company, or None."""
+	job = frappe.cache.get_value(_key(company))
+	if job and job["status"] in _ACTIVE and time_diff_in_seconds(now_datetime(), job["updated_on"]) > 30:
+		# A running job holds the company lock, which the database frees when the worker dies.
+		alive = is_job_enqueued(job["id"]) and (job["status"] == "queued" or is_locked(company))
+		if not alive:
+			job = {**job, "status": "failed", "error": "The background job stopped before it finished. No salary slip was saved. Start it again."}
+	return job
+
+
+def refuse_if_active(company):
+	job = state(company)
+	if job and job["status"] in _ACTIVE:
+		frappe.throw(f"Payroll for {company} is already being processed. Wait for it to finish, then refresh.")
+
+
+def start(company, start_date, end_date, **request):
+	with payroll_lock(f"{company} (start)"):  # two requests at once must not both pass the check
+		refuse_if_active(company)
+		job = _save({
+			"id": f"st_payroll_{frappe.generate_hash(length=12)}", "company": company, "status": "queued",
+			"start_date": str(start_date), "end_date": str(end_date), "started_by": frappe.session.user,
+			"done": 0, "total": 0, "stage": "Waiting for a background worker", "error": None, "outcome": None,
+		})
+		try:
+			frappe.enqueue("st_automation.payroll.jobs.run", queue="long", timeout=_TIMEOUT, job_id=job["id"], job=job, request=request)
+		except Exception:
+			_save(job, status="failed", error="The background worker could not be reached. Nothing was started.")
+			raise
+	return job
+
+
+def run(job, request):
+	"""Worker entry point. Not whitelisted."""
+	_save(job, status="running", stage="Checking employees")
+	try:
+		if not cint(frappe.db.get_value("User", frappe.session.user, "enabled")):
+			frappe.throw("The user who started this payroll is disabled.", frappe.PermissionError)
+		outcome = drafts.generate(
+			job["company"], job["start_date"], job["end_date"], **request,
+			progress=lambda done, total, stage: _save(job, done=done, total=total, stage=stage),
+		)
+		_save(job, status="done", stage="Finished", outcome=outcome)
+	except Exception as e:  # includes the timeout of the worker
+		frappe.db.rollback()
+		_save(job, status="failed", error=strip_html(str(e)) or type(e).__name__)
+		frappe.log_error(title="Payroll job failed", message=frappe.get_traceback())

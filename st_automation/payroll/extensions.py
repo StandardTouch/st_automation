@@ -3,7 +3,7 @@ for documents that were not created by the payroll service."""
 from contextlib import contextmanager
 
 import frappe
-from frappe.utils import flt, get_first_day
+from frappe.utils import flt, get_first_day, getdate, nowdate
 
 
 @contextmanager
@@ -46,6 +46,26 @@ class ScopedLoanDocument:
 	def _check_transition_permission(self, permtype):
 		if not self._in_loan_scope(permtype):
 			super()._check_transition_permission(permtype)
+
+
+class NoFuturePenalty(ScopedLoanDocument):
+	"""Loan Demand and Loan Interest Accrual. For a month that is not over, Lending charges penalties
+	up to the period end as if nothing would be paid before. Only days that have passed count: the
+	penalty for an overdue day is due the day after, so a demand dated after today is not saved."""
+
+	def _penalty_not_due(self):
+		if not self._in_loan_scope("submit"):
+			return False
+		if self.doctype == "Loan Demand":
+			return self.demand_type in ("Penalty", "Additional Interest") and getdate(self.demand_date) > getdate(nowdate())
+		return self.interest_type == "Penal Interest" and getdate(self.posting_date) >= getdate(nowdate())
+
+	def save(self, *args, **kwargs):
+		return self if self._penalty_not_due() else super().save(*args, **kwargs)
+
+	@frappe.whitelist()
+	def submit(self):
+		return self if self._penalty_not_due() else super().submit()
 
 
 class LoanCompanyAccrual(ScopedLoanDocument):

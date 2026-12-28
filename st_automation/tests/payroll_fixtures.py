@@ -3,8 +3,15 @@
 `reset` deletes payroll, loan and employee rows with SQL. It only ever touches COMPANY, and
 the tests refuse to start unless site_config has `st_payroll_disposable_site`.
 """
+import datetime
+import unittest
+from contextlib import contextmanager
+from unittest import mock
+
 import frappe
-from frappe.utils import add_months, get_first_day, get_last_day, getdate, nowdate
+from frappe.utils import add_days, add_months, get_first_day, get_last_day, getdate, nowdate
+
+from st_automation.api import payroll as api
 
 COMPANY, ABBR = "ST Payroll Test", "STPT"
 OTHER, OTHER_ABBR = "ST Payroll Other", "STPO"
@@ -13,6 +20,14 @@ ROLE_USERS = {
 	"hr_user": "HR User", "payroll": "Payroll Manager", "hr": "HR Manager",
 	"accounts": "Accounts Manager", "system": "System Manager", "nobody": "Employee",
 }
+
+
+@contextmanager
+def today_is(date):
+	"""Move the clock of this process."""
+	noon = datetime.datetime.combine(getdate(date), datetime.time(12))
+	with mock.patch("frappe.utils.data.now_datetime", lambda: noon):
+		yield
 
 
 def month(offset=0):
@@ -75,9 +90,30 @@ def setup_site():
 	# Native HRMS skips loan interest when the default company of the user is another one.
 	frappe.defaults.set_user_default("company", COMPANY, "Administrator")
 	frappe.db.set_single_value("Payroll Settings", "email_salary_slip_to_employee", 0)
-	for user, role in ROLE_USERS.items():
-		_once("User", f"stpt_{user}@example.com", email=f"stpt_{user}@example.com", first_name=f"STPT {user}", send_welcome_email=0, roles=[{"role": role}])
+	for user in ROLE_USERS:
+		_once("User", f"stpt_{user}@example.com", email=f"stpt_{user}@example.com", first_name=f"STPT {user}", send_welcome_email=0)
+	restore_access()
 	frappe.db.commit()
+
+
+def set_roles(user, *roles):
+	doc = frappe.get_doc("User", f"stpt_{user}@example.com")
+	doc.enabled = 1
+	doc.set("roles", [{"role": r} for r in roles])
+	doc.save()
+	frappe.db.commit()
+	frappe.clear_cache()
+
+
+def restore_access():
+	"""Undo what a test changed, also when it was interrupted."""
+	frappe.set_user("Administrator")
+	for user, role in ROLE_USERS.items():
+		set_roles(user, role)
+	frappe.db.delete("Custom DocPerm", {"parent": "Loan", "role": "HR Manager"})
+	frappe.db.set_single_value("System Settings", "apply_strict_user_permissions", 0)
+	frappe.db.commit()
+	frappe.clear_cache()
 
 
 def _loan_product(order):
@@ -141,27 +177,40 @@ def assign(name, base, company=COMPANY, structure=None, from_date=None):
 	return a.name
 
 
-def loan(applicant, amount=120000, periods=12):
-	"""Disbursed two months ago; scheduler simulated up to today."""
-	from lending.loan_management.doctype.process_loan_demand.process_loan_demand import process_daily_loan_demands
-	from lending.loan_management.doctype.process_loan_interest_accrual.process_loan_interest_accrual import process_loan_interest_accrual_for_loans
-
-	paid_out, first_due = month(-2)[0], month(-2)[1]
+def loan(applicant, amount=120000, periods=12, first_due=None, posted=True, sanctioned=None):
+	"""Disbursed a month before the first instalment, by default last month. `posted` simulates
+	the daily scheduler up to today; without it Lending has not raised any demand yet."""
+	paid_out = str(add_months(first_due, -1)) if first_due else month(-1)[0]
+	first_due = first_due or month(-1)[1]
 	doc = frappe.get_doc({
 		"doctype": "Loan", "applicant_type": "Employee", "applicant": applicant, "company": COMPANY, "loan_product": PRODUCT,
-		"loan_amount": amount, "repayment_method": "Repay Over Number of Periods", "repayment_periods": periods,
+		"loan_amount": sanctioned or amount, "repayment_method": "Repay Over Number of Periods", "repayment_periods": periods,
 		"repayment_start_date": first_due, "posting_date": paid_out, "rate_of_interest": 12, "repay_from_salary": 1,
 	}).insert()
 	doc.submit()
-	d = frappe.get_doc({
-		"doctype": "Loan Disbursement", "against_loan": doc.name, "disbursement_date": paid_out, "posting_date": paid_out,
-		"repayment_start_date": first_due, "company": COMPANY, "disbursed_amount": amount,
-	}).insert()
-	d.submit()
-	process_loan_interest_accrual_for_loans(nowdate(), PRODUCT, doc.name, company=COMPANY)
-	process_daily_loan_demands(nowdate(), PRODUCT, doc.name)
-	frappe.db.commit()
+	disburse(doc.name, amount, paid_out, first_due)
+	if posted:
+		post_loan(doc.name)
 	return doc.name
+
+
+def disburse(loan, amount, date, first_due):
+	frappe.get_doc({
+		"doctype": "Loan Disbursement", "against_loan": loan, "disbursement_date": date, "posting_date": date,
+		"repayment_start_date": first_due, "company": COMPANY, "disbursed_amount": amount,
+	}).insert().submit()
+	frappe.db.commit()
+
+
+def post_loan(name):
+	"""What the daily jobs of Lending do up to today. The interest job posts for yesterday."""
+	from lending.loan_management.doctype.process_loan_demand.process_loan_demand import process_daily_loan_demands
+	from lending.loan_management.doctype.process_loan_interest_accrual.process_loan_interest_accrual import process_loan_interest_accrual_for_loans
+
+	# Instalments first: penalties for passed days need them.
+	process_daily_loan_demands(nowdate(), PRODUCT, name)
+	process_loan_interest_accrual_for_loans(add_days(nowdate(), -1), PRODUCT, name, company=COMPANY)
+	frappe.db.commit()
 
 
 def fingerprint():
@@ -175,3 +224,61 @@ def fingerprint():
 		columns = ", ".join(f"`{c}`" for c in frappe.db.get_table_columns(doctype))
 		out[doctype] = frappe.db.sql(f"select count(*), sum(crc32(concat_ws('|', {columns}))) from `tab{doctype}`")[0]
 	return out
+
+
+def set_up_module():
+	if not getattr(frappe.local, "db", None) or not frappe.conf.get("st_payroll_disposable_site"):
+		raise unittest.SkipTest("needs a disposable site")
+	setup_site()
+
+
+@contextmanager
+def as_user(key):
+	frappe.set_user(f"stpt_{key}@example.com")
+	try:
+		yield
+	finally:
+		frappe.set_user("Administrator")
+
+
+class PayrollCase(unittest.TestCase):
+	def setUp(self):
+		reset()
+		self.period = month(0)
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+
+	def preview(self, period=None, company=None):
+		r = api.get_payroll_eligibility(company or COMPANY, *(period or self.period))
+		self.assertEqual(r["status"], "success", r["message"])
+		return r["data"]
+
+	def generate(self, period=None, company=None, ok=True, **over):
+		p = self.preview(period, company)
+		r = api.run_payroll_and_report(company or COMPANY, *(period or self.period), **{
+			"eligibility_snapshot": p["snapshot"], "acknowledged_excluded": [e["name"] for e in p["excluded"]], **over})
+		self.assertEqual(r["status"], "success" if ok else "error", r["message"])
+		return r["data"] if ok else r["message"]
+
+	def native_slip(self, employee, period=None, **values):
+		start, end = period or self.period
+		return frappe.get_doc({"doctype": "Salary Slip", "employee": employee, "company": COMPANY, "start_date": start, "end_date": end,
+			"posting_date": end, "payroll_frequency": "Monthly", "currency": "INR", "exchange_rate": 1, **values})
+
+	def legacy_entry(self, employees, period=None):
+		"""A Payroll Entry as the former code left it: draft, with slips linked by hand."""
+		start, end = period or self.period
+		entry = frappe.get_doc({"doctype": "Payroll Entry", "company": COMPANY, "start_date": start, "end_date": end, "posting_date": end,
+			"payroll_frequency": "Monthly", "currency": "INR", "exchange_rate": 1, "cost_center": frappe.db.get_value("Company", COMPANY, "cost_center"),
+			"payroll_payable_account": frappe.db.get_value("Company", COMPANY, "default_payroll_payable_account"),
+			"employees": [{"employee": e} for e in employees]}).insert()
+		slips = [self.native_slip(e, period, payroll_entry=entry.name).insert() for e in employees]
+		frappe.db.commit()
+		return entry, slips
+
+	def allow(self, user, linked, value, applicable_for=None):
+		frappe.get_doc({"doctype": "User Permission", "user": f"stpt_{user}@example.com", "allow": linked, "for_value": value,
+			"apply_to_all_doctypes": int(not applicable_for), "applicable_for": applicable_for}).insert()
+		frappe.db.commit()

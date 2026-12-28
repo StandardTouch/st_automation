@@ -7,7 +7,7 @@ import { formatCurrency, formatDate, callApi } from '../../api/client';
 import { payrollApi } from '../../api/payrollApi';
 import { CreditCard, Calendar, User, FileText, CheckCircle2, DollarSign } from 'lucide-react';
 
-export function LoanDetailModal({ loanId, onClose, onRefresh }) {
+export function LoanDetailModal({ loanId, readOnly = false, onClose, onRefresh }) {
   const [loan, setLoan] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isDisbursing, setIsDisbursing] = useState(false);
@@ -78,7 +78,7 @@ export function LoanDetailModal({ loanId, onClose, onRefresh }) {
                 <p className="text-xs font-bold text-brand-grey mb-1">Status</p>
                 <Badge variant={STATUS_VARIANT[loan.status] || 'default'}>{loan.status}</Badge>
               </div>
-              {loan.status === 'Sanctioned' && (
+              {!readOnly && loan.status === 'Sanctioned' && (
                 <div className="mt-3">
                   <Button 
                     variant="primary" 

@@ -10,7 +10,6 @@ def after_install():
 	setup_default_settings()
 	setup_exit_letters()
 	setup_task_share()
-	setup_loan_read()
 	create_default_templates()
 
 
@@ -232,7 +231,7 @@ def setup_custom_fields():
 			{
 				"fieldname": "st_projected_loan",
 				"label": "Projected Loan Deduction",
-				"description": "Loan instalments due by the end of the period, calculated when the draft was prepared.",
+				"description": "Loan instalments due by the end of the period and penalties up to the day the draft was calculated.",
 				"fieldtype": "Currency",
 				"options": "currency",
 				"insert_after": "net_pay",
@@ -416,13 +415,3 @@ def setup_task_share():
 	for role in ("HR Manager", "HR User"):
 		add_permission("Task", role, 0)
 		update_permission_property("Task", role, 0, "share", 1)
-
-
-def setup_loan_read():
-	"""Calculating a salary slip reads the employee's loans, and Lending checks read access to each
-	loan. Read only. Runs once (install or patch), so an administrator can change it afterwards."""
-	if not frappe.db.exists("DocType", "Loan"):
-		return
-	from frappe.permissions import add_permission
-	for role in ("HR User", "HR Manager", "Payroll Manager", "Accounts Manager", "System Manager"):
-		add_permission("Loan", role, 0)

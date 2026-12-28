@@ -93,8 +93,7 @@ extend_doctype_class = {
 	"Salary Slip": ["st_automation.payroll.extensions.ServiceSalarySlip"],
 	"Process Loan Interest Accrual": ["st_automation.payroll.extensions.LoanCompanyAccrual"],
 	"Salary Structure": ["st_automation.payroll.extensions.ServiceReadableStructure"],
-	**{
-		doctype: ["st_automation.payroll.extensions.ScopedLoanDocument"]
-		for doctype in ("Loan Demand", "Loan Interest Accrual", "Process Loan Demand")
-	}
+	"Loan Demand": ["st_automation.payroll.extensions.NoFuturePenalty"],
+	"Loan Interest Accrual": ["st_automation.payroll.extensions.NoFuturePenalty"],
+	"Process Loan Demand": ["st_automation.payroll.extensions.ScopedLoanDocument"],
 }

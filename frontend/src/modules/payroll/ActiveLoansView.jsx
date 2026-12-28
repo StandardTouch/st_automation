@@ -14,7 +14,7 @@ const LOAN_STATUS_VARIANT = {
   'Closed': 'default',
 };
 
-export function ActiveLoansView({ onLaunchLoanWizard, company, loans = [], isLoading = false, onRefresh }) {
+export function ActiveLoansView({ onLaunchLoanWizard, company, loans = [], isLoading = false, readOnly = false, onRefresh }) {
   const [isAssignStructureOpen, setIsAssignStructureOpen] = useState(false);
   const [selectedLoanId, setSelectedLoanId] = useState(null);
   
@@ -28,7 +28,7 @@ export function ActiveLoansView({ onLaunchLoanWizard, company, loans = [], isLoa
           </p>
         </div>
 
-        <div className="flex gap-2">
+        {!readOnly && <div className="flex gap-2">
           <Button
             variant="secondary"
             size="sm"
@@ -44,7 +44,7 @@ export function ActiveLoansView({ onLaunchLoanWizard, company, loans = [], isLoa
           >
             New Loan Application
           </Button>
-        </div>
+        </div>}
       </div>
 
       {isLoading ? (
@@ -60,11 +60,11 @@ export function ActiveLoansView({ onLaunchLoanWizard, company, loans = [], isLoa
           <p className="text-sm text-brand-grey max-w-md mx-auto">
             Loans created here automatically link repayment schedules directly to monthly payroll runs.
           </p>
-          <div className="pt-2">
+          {!readOnly && <div className="pt-2">
             <Button size="sm" variant="primary" onClick={onLaunchLoanWizard}>
               New Loan Application
             </Button>
-          </div>
+          </div>}
         </div>
       ) : (
         <div className="glass-panel rounded-2xl border overflow-hidden">
@@ -121,6 +121,7 @@ export function ActiveLoansView({ onLaunchLoanWizard, company, loans = [], isLoa
       
       <LoanDetailModal
         loanId={selectedLoanId}
+        readOnly={readOnly}
         onClose={() => setSelectedLoanId(null)}
       />
     </div>

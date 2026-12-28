@@ -145,9 +145,9 @@ function parseServerMessages(messagesStr) {
   }
 }
 
-export function formatCurrency(amount, currency = '₹') {
+export function formatCurrency(amount, currency = '₹', digits = 2) {
   const num = Number(amount) || 0;
-  return `${currency}${num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${currency}${num.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
 
 export function formatDate(dateStr) {

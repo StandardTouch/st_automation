@@ -14,6 +14,9 @@ export function buildNavSections(userProfile) {
   const isRecruiter = userProfile?.is_recruiter || isHR;
   const isInterviewer = userProfile?.is_interviewer || isRecruiter;
   const isEmployee = userProfile?.is_employee;
+  // Accounts Managers may look at payroll without being HR; HR Users may not look at loans.
+  const canViewPayroll = userProfile?.can_view_payroll ?? isHR;
+  const canViewLoans = userProfile?.can_view_loans ?? isHR;
 
   return [
     {
@@ -36,13 +39,13 @@ export function buildNavSections(userProfile) {
     },
     {
       title: 'Payroll & Finance',
-      visible: isHR || isEmployee,
+      visible: canViewPayroll || isEmployee,
       items: [
-        { id: 'payroll-command', label: 'Payroll Overview', icon: DollarSign, visible: isHR },
+        { id: 'payroll-command', label: 'Payroll Overview', icon: DollarSign, visible: canViewPayroll },
         { id: 'run-payroll', label: 'Run Monthly Payroll', icon: PlayCircle, visible: isHR, badge: 'Wizard' },
         { id: 'salary-structures', label: 'Salary Structures', icon: Layers, visible: isHR },
-        { id: 'loans', label: 'Loans & Advances', icon: CreditCard, visible: isHR && FEATURES.loans, badge: '3-Step' },
-        { id: 'salary-slips', label: isHR ? 'Salary Slips' : 'My Salary Slips', icon: Banknote, visible: isHR || isEmployee },
+        { id: 'loans', label: 'Loans & Advances', icon: CreditCard, visible: canViewLoans && FEATURES.loans, badge: isHR ? '3-Step' : undefined },
+        { id: 'salary-slips', label: canViewPayroll ? 'Salary Slips' : 'My Salary Slips', icon: Banknote, visible: canViewPayroll || isEmployee },
       ]
     },
     {

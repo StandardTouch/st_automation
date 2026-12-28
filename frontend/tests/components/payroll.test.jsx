@@ -156,10 +156,54 @@ describe('Existing payroll in the period', () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
-  it('explains why a later month cannot be drafted', async () => {
-    callApi.mockResolvedValue({ data: { eligible: [emp(1)], excluded: [], pending: ['E1'], draft_block: 'Only next month.', snapshot: 'S1' } });
+  it('shows the reason of the server for a refused period or company', async () => {
+    callApi.mockRejectedValue(new Error('Payroll can be prepared for past months, this month and next month only.'));
     mountWizard();
-    expect(await screen.findByTestId('draft-block')).toHaveTextContent('Only next month.');
+    expect(await screen.findByText(/this month and next month only/)).toHaveAttribute('role', 'alert');
+    expect(screen.getByRole('button', { name: /start payroll processing/i })).toBeDisabled();
+  });
+});
+
+describe('Payroll in the background', () => {
+  const job = (over = {}) => ({ id: 'J1', status: 'running', start_date: '2026-11-01', end_date: '2026-11-30', stage: 'Calculating salary slips', done: 4, total: 60, ...over });
+  const ready = (over = {}) => ({ data: { eligible: [emp(1)], excluded: [], pending: ['E1'], snapshot: 'S1', ...over } });
+  const review = { rows: [], successful: [], failed: [], total_processed: 60, draft_count: 60, submitted_count: 0, currency: 'INR', precision: 2 };
+  const serve = (loads, polls) => callApi.mockImplementation((method) => Promise.resolve(
+    method.endsWith('get_payroll_progress') ? (polls.length > 1 ? polls.shift() : polls[0]) : (loads.length > 1 ? loads.shift() : loads[0])));
+
+  it('follows a started job and opens the review when it is done', async () => {
+    const user = userEvent.setup();
+    serve([ready()], [{ data: { job: job() } }, { data: { job: job({ status: 'done' }), result: review } }]);
+    mountWizard(vi.fn().mockResolvedValue({ job: job({ status: 'queued', done: 0, total: 0 }) }));
+    await user.click(await screen.findByTestId('confirm-period'));
+    await user.click(screen.getByRole('button', { name: /start payroll processing/i }));
+    await waitFor(() => expect(screen.getByTestId('payroll-progress')).toHaveTextContent('4 of 60 employees'), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByTestId('payroll-counts')).toHaveTextContent('60 salary slips: 60 draft'), { timeout: 4000 });
+    expect(screen.getByTestId('payroll-counts')).toHaveTextContent('provisional');
+  }, 10000);
+
+  it('resumes a running job after a page refresh', async () => {
+    serve([ready({ job: job() })], [{ data: { job: job() } }]);
+    const run = mountWizard();
+    expect(await screen.findByTestId('payroll-progress')).toHaveTextContent('You can leave this page');
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('returns to step 1 with the reason when the job failed, ready for a retry', async () => {
+    const user = userEvent.setup();
+    const failed = job({ status: 'failed', error: 'Payroll eligibility changed.' });
+    serve([ready({ job: job() }), ready({ job: failed })], [{ data: { job: failed } }]);
+    mountWizard();
+    await waitFor(() => expect(screen.getByTestId('eligibility-changed')).toHaveTextContent('saved nothing: Payroll eligibility changed.'), { timeout: 3000 });
+    await user.click(screen.getByTestId('confirm-period'));
+    expect(screen.getByRole('button', { name: /start payroll processing/i })).toBeEnabled();
+  }, 10000);
+
+  it('waits while another month of the company is being prepared', async () => {
+    serve([ready({ job: job({ start_date: '2026-10-01', end_date: '2026-10-31' }) })], []);
+    mountWizard();
+    expect(await screen.findByTestId('other-job')).toHaveTextContent('2026-10-01 to 2026-10-31');
+    expect(screen.queryByTestId('confirm-period')).toBeNull();
     expect(screen.getByRole('button', { name: /start payroll processing/i })).toBeDisabled();
   });
 });
@@ -176,8 +220,21 @@ describe('Payroll dashboard banner', () => {
   it('shows the status of existing salary slips instead of Ready', () => {
     show({ ...base, payroll_status: 'drafts_generated', payroll_status_label: 'Drafts generated', draft_count: 3, submitted_count: 0, pending_count: 2 });
     expect(screen.getByTestId('payroll-readiness-pill')).toHaveTextContent('Drafts generated');
-    expect(screen.getByText('3 draft and 0 submitted salary slips. 2 employees still to prepare.')).toBeInTheDocument();
+    expect(screen.getByText(/^3 draft and 0 submitted salary slips\. 2 employees still to prepare\./)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Review Payroll' })).toBeEnabled();
+  });
+  it('shows totals in the company currency and nothing to prepare for a read-only role', () => {
+    renderWithToast(<PayrollDashboard readOnly month={11} year={2026} summary={{ ...base, payroll_status: 'drafts_generated', payroll_status_label: 'Drafts generated',
+      draft_count: 1, submitted_count: 0, total_gross: 10, total_deductions: 1.5, total_net_payout: 8.5, currency: 'KWD', precision: 3, active_loans_count: 2, processed_slips_count: 1 }} />);
+    expect(screen.getByText(/net KWD 8\.500\. Drafts are provisional/)).toBeInTheDocument();
+    expect(screen.getByText('Active Employee Loans')).toBeInTheDocument();
+    for (const name of [/run payroll/i, /review payroll/i, /add incentive/i, /new loan/i, /set up/i]) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.getByRole('button', { name: /view payslips/i })).toBeInTheDocument();
+  });
+  it('shows no figures when the server refuses the company', () => {
+    renderWithToast(<PayrollDashboard summary={null} error="You do not have access to Employee records of this company." month={11} year={2026} />);
+    expect(screen.getByTestId('payroll-refused')).toHaveTextContent('do not have access');
+    expect(screen.queryByText('Active Employees')).toBeNull();
   });
   it('is blocked with 0 assigned', () => {
     show({ ...base, assigned_structure_count: 0, missing_structure_count: 10, readiness_score: 0 });

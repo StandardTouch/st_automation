@@ -3,22 +3,26 @@ from frappe.utils import (
 	nowdate, getdate, cint, add_months, get_last_day
 )
 import json
-from st_automation.payroll import access, drafts, eligibility, reconcile
+from st_automation.payroll import access, drafts, eligibility, jobs, period, reconcile
 from st_automation.api.utils import (
 	success_response, error_response, safe_float, safe_int
 )
 
 
-def _assert_hr_admin(company=None):
-	"""Raises PermissionError unless the caller may prepare payroll (for this company)."""
-	access.require("prepare", company)
+def _assert_hr_admin():
+	"""Raises PermissionError unless the caller may prepare payroll."""
+	access.require("prepare")
 
 
-def _assert_employee_access(employees):
-	"""Preparing something for an employee needs access to the company the employee belongs to."""
+def _assert_employee_access(employees, doctype):
+	"""Creating a `doctype` for employees needs access to them and to that document type."""
 	_assert_hr_admin()
-	for company in set(frappe.get_all("Employee", {"name": ["in", list(employees)]}, pluck="company")):
-		access.require_company(company)
+	access.require_employees(employees, doctype)
+
+
+def _reason(e, fallback):
+	"""Messages thrown for the user are shown as they are; anything else stays in the error log."""
+	return (isinstance(e, frappe.ValidationError) and frappe.utils.strip_html(str(e))) or fallback
 
 
 def _period_overview(company, start_date, end_date):
@@ -34,10 +38,12 @@ def _period_overview(company, start_date, end_date):
 def get_payroll_eligibility(company, start_date, end_date):
 	"""Read-only: who a payroll run would include/exclude, what already exists for the
 	period, and the snapshot to confirm."""
-	access.require("view", company)
+	access.require("view")
+	if not company or not start_date or not end_date:
+		return error_response("Company, start date and end date are required.")
+	access.require_payroll("view", company)
 	try:
-		if not company or not start_date or not end_date:
-			return error_response("Company, start date and end date are required.")
+		start_date, end_date = period.month(start_date, end_date)
 		state, people = _period_overview(company, start_date, end_date)
 		return success_response({
 			"company": company,
@@ -46,11 +52,13 @@ def get_payroll_eligibility(company, start_date, end_date):
 			"eligible_count": len(people["eligible"]),
 			"excluded_count": len(people["excluded"]),
 			"pending_count": len(people["pending"]),
-			"draft_block": reconcile.draft_block(start_date),
 			"payroll": state,
+			"job": jobs.state(company),
 		})
+	except frappe.PermissionError:
+		raise
 	except Exception as e:
-		return error_response("Error loading payroll eligibility", e)
+		return error_response(_reason(e, "Error loading payroll eligibility"), e)
 
 
 # ── Bulk salary structure assignment ──────────────────────────────────────────
@@ -99,11 +107,8 @@ def _validate_bulk_assignments(rows, valid_structures, employee_company, already
 def get_unassigned_employees(company=None):
 	"""Read-only: active employees with no submitted salary structure assignment."""
 	_assert_hr_admin()
-	allowed = access.company_filter(company)
+	filters = [["status", "=", "Active"], *access.filters("Employee", company)]
 	try:
-		filters = {"status": "Active"}
-		if allowed:
-			filters["company"] = allowed
 		employees = frappe.get_all("Employee", filters=filters, fields=["name", "employee_name", "designation"], order_by="employee_name asc")
 		assigned = {r.employee for r in frappe.db.sql(
 			"SELECT DISTINCT employee FROM `tabSalary Structure Assignment` WHERE docstatus = 1", as_dict=True)}
@@ -120,7 +125,9 @@ def bulk_assign_salary_structure(assignments, company, dry_run=1, confirmed=0):
 	validation problems. A real write needs dry_run=0 AND confirmed=1 AND zero
 	validation problems, and is all-or-nothing (rolled back on any error).
 	"""
-	_assert_hr_admin(company)
+	_assert_hr_admin()
+	if company:
+		access.require_company(company, "Employee", "Salary Structure", "Salary Structure Assignment")
 	try:
 		rows = assignments
 		if isinstance(rows, str):
@@ -132,6 +139,7 @@ def bulk_assign_salary_structure(assignments, company, dry_run=1, confirmed=0):
 		if not company:
 			return error_response("Company is required.")
 
+		access.require_employees([(r.get("employee") or "").strip() for r in rows], "Salary Structure Assignment")
 		valid_structures = set(frappe.get_all(
 			"Salary Structure",
 			filters={"docstatus": 1, "is_active": "Yes", "company": company},
@@ -173,6 +181,8 @@ def bulk_assign_salary_structure(assignments, company, dry_run=1, confirmed=0):
 			raise
 		frappe.db.commit()
 		return success_response({"created": created, "count": len(created)}, message=f"Created {len(created)} salary structure assignment(s).")
+	except frappe.PermissionError:
+		raise
 	except Exception as e:
 		return error_response(f"Failed to bulk assign salary structures: {str(e)}", e)
 
@@ -189,7 +199,7 @@ def get_payroll_dashboard_summary(company=None, month=None, year=None):
 	if not company:
 		first = frappe.get_all("Company", limit=1, pluck="name")
 		company = first[0] if first else ""
-	access.require_company(company)
+	access.require_payroll("view", company)
 	try:
 
 		today = getdate()
@@ -210,22 +220,22 @@ def get_payroll_dashboard_summary(company=None, month=None, year=None):
 		payable_count = assigned_count + missing_structure_count
 
 		# 3. Active Loans
-		active_loans_count = 0
-		if frappe.db.exists("DocType", "Loan"):
-			active_loans_count = frappe.db.count("Loan", {"docstatus": 1, "company": company, "status": ["in", ["Sanctioned", "Disbursed", "Partially Disbursed"]]})
+		active_loans_count = None  # not shown to roles that may not look at loans
+		if access.can("view_loans") and _allowed_here("Loan", company):
+			active_loans_count = len(_employee_loans(company, status=["in", ["Sanctioned", "Disbursed", "Partially Disbursed"]]))
 
 		# 4. Pending Incentives / Additional Salaries for this period
 		pending_incentives_count = 0
 		total_incentives_amount = 0.0
-		if frappe.db.exists("DocType", "Additional Salary"):
+		if _allowed_here("Additional Salary", company):
 			incentives = frappe.get_all(
 				"Additional Salary",
 				fields=["amount", "employee"],
-				filters={
-					"docstatus": ["in", [0, 1]],
-					"company": company,
-					"payroll_date": ["between", [start_date, end_date]],
-				}
+				filters=[
+					["docstatus", "in", [0, 1]],
+					["payroll_date", "between", [start_date, end_date]],
+					*access.filters("Additional Salary", company),
+				]
 			)
 			pending_incentives_count = len(incentives)
 			total_incentives_amount = sum([safe_float(i.amount) for i in incentives])
@@ -245,15 +255,36 @@ def get_payroll_dashboard_summary(company=None, month=None, year=None):
 			"pending_incentives_count": pending_incentives_count,
 			"total_incentives_amount": total_incentives_amount,
 			"processed_slips_count": state["total_processed"],
-			**{k: state[k] for k in ("draft_count", "submitted_count", "held_count", "total_gross", "total_deductions", "total_net_payout")},
+			**{k: state[k] for k in ("currency", "precision", "draft_count", "submitted_count", "held_count", "total_gross", "total_deductions", "total_net_payout")},
 			"readiness_score": readiness_score,
 			"payroll_status": state["status"],
 			"payroll_status_label": state["status_label"],
 			"pending_count": len(people["pending"]),
 			"is_fully_processed": state["status"] in ("payroll_completed", "payment_completed") and not people["pending"]
 		})
+	except frappe.PermissionError:
+		raise
 	except Exception as e:
 		return error_response("Error loading payroll dashboard summary", e)
+
+
+def _allowed_here(doctype, company):
+	names = access.allowed("Company", doctype)
+	return bool(frappe.db.exists("DocType", doctype)) and (not names or company in names)
+
+
+def _employee_loans(company=None, fields=("name",), limit=None, **conditions):
+	"""Submitted loans of employees the user may see. Applicant is a dynamic link, which native
+	User Permissions do not look at, so employee limits are applied here."""
+	filters = [["docstatus", "=", 1], ["applicant_type", "=", "Employee"], *access.filters("Loan", company)]
+	filters += [[k, *v] for k, v in conditions.items()]
+	names = access.allowed("Employee", "Loan")
+	if names:
+		filters.append(["applicant", "in", names])
+	hidden = access.filters("Employee")
+	if hidden:
+		filters.append(["applicant", "in", frappe.get_all("Employee", filters=hidden, pluck="name") or [""]])
+	return frappe.get_all("Loan", filters=filters, fields=list(fields), order_by="creation desc", limit_page_length=limit)
 
 
 # BUG-14: components the bonus screens offer; created on demand so the dropdowns never hit "Could not find Salary Component".
@@ -280,7 +311,7 @@ def quick_add_incentive(employee, amount, salary_component=None, payroll_date=No
 	allowance can be set up once instead of HR re-adding the same one-time
 	incentive by hand every single payroll cycle.
 	"""
-	_assert_employee_access([employee])
+	_assert_employee_access([employee], "Additional Salary")
 	try:
 		if not employee or not amount:
 			return error_response("Employee and Amount are required.")
@@ -368,7 +399,7 @@ def bulk_add_incentives(incentives):
 
 		if not incentives or not isinstance(incentives, list):
 			return error_response("Invalid incentives list provided.")
-		_assert_employee_access([i.get("employee") for i in incentives if i.get("employee")])
+		_assert_employee_access([i.get("employee") for i in incentives if i.get("employee")], "Additional Salary")
 
 		created_records = []
 		errors = []
@@ -436,7 +467,7 @@ def get_loan_preview(employee, amount, tenure_months, loan_product=None):
 	Auto-calculates loan EMI installment and runs pre-flight sanity checks.
 	Enforces moratorium = 0 and checks Company loan accrual prerequisites.
 	"""
-	_assert_employee_access([employee])
+	_assert_employee_access([employee], "Loan")
 	try:
 		amt = safe_float(amount)
 		tenure = safe_int(tenure_months, 12)
@@ -492,7 +523,7 @@ def create_loan_and_disburse(employee, amount, tenure_months, monthly_repayment_
 	Guided Loan Wizard Execution:
 	Creates Loan Document and optionally creates Disbursement immediately.
 	"""
-	_assert_employee_access([employee])
+	_assert_employee_access([employee], "Loan")
 	try:
 		amt = safe_float(amount)
 		tenure = safe_int(tenure_months, 12)
@@ -620,9 +651,9 @@ def create_loan_and_disburse(employee, amount, tenure_months, monthly_repayment_
 @frappe.whitelist()
 def disburse_loan(loan_name, disbursement_date=None):
 	"""Disburse an already sanctioned loan."""
-	_assert_hr_admin(frappe.db.get_value("Loan", loan_name, "company"))
+	_assert_hr_admin()
+	loan_doc = access.require_loan("view_loans", loan_name)
 	try:
-		loan_doc = frappe.get_doc("Loan", loan_name)
 		if loan_doc.status not in ["Sanctioned", "Partially Disbursed"]:
 			return error_response(f"Loan {loan_name} is in '{loan_doc.status}' status. Only Sanctioned loans can be disbursed.")
 
@@ -647,6 +678,18 @@ def disburse_loan(loan_name, disbursement_date=None):
 		return error_response(f"Error disbursing loan: {str(e)}", e)
 
 
+@frappe.whitelist()
+def get_payroll_progress(company):
+	"""The background job of this company, and the reviewed period once it is done."""
+	access.require("view")
+	access.require_payroll("view", company)
+	job = jobs.state(company)
+	if not job:
+		return success_response({"job": None})
+	done = job["status"] == "done"
+	return success_response({"job": job, "result": _run_result(company, job["start_date"], job["end_date"], job["outcome"]) if done else None})
+
+
 def _run_result(company, start_date, end_date, outcome=None):
 	"""What the review screen shows. Always read back from the documents."""
 	state, people = _period_overview(company, start_date, end_date)
@@ -659,13 +702,18 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 
 	Nothing is submitted and no loan record changes. See st_automation/payroll/drafts.py.
 	"""
-	_assert_hr_admin(company)
+	_assert_hr_admin()
+	if not company:
+		return error_response("Company is required.")
+	access.require_payroll("prepare", company)
 	try:
-		if not company:
-			return error_response("Company is required.")
-		if not start_date or not end_date:
-			return error_response("Start date and end date are required.")
-		outcome = drafts.generate(company, start_date, end_date, eligibility_snapshot, acknowledged_excluded, cost_center)
+		jobs.refuse_if_active(company)
+		request = {"snapshot": eligibility_snapshot, "acknowledged_excluded": acknowledged_excluded, "cost_center": cost_center}
+		pending = drafts.plan(company, start_date, end_date, **request)[1]
+		if jobs.needed(company, pending):
+			job = jobs.start(company, start_date, end_date, **request)
+			return success_response({"job": job}, message=f"Preparing {len(pending)} salary slips in the background.")
+		outcome = drafts.generate(company, start_date, end_date, **request)
 		result = _run_result(company, start_date, end_date, outcome)
 		if not outcome["created"]:
 			message = f"No new salary slips were needed. {result['draft_count']} draft and {result['submitted_count']} submitted salary slip(s) exist for this period."
@@ -692,10 +740,15 @@ def submit_payroll(payroll_entry_id):
 	atomic submission in a later phase and must not be used until then.
 	"""
 	access.require("submit")
-	entry = frappe.db.get_value("Payroll Entry", payroll_entry_id, ["company", "start_date"], as_dict=True)
-	if not entry:
+	if not frappe.db.exists("Payroll Entry", payroll_entry_id):
 		return error_response(f"Payroll Entry {payroll_entry_id} not found.")
-	access.require_company(entry.company)
+	entry = frappe.get_doc("Payroll Entry", payroll_entry_id)
+	access.require_document("submit", entry)
+	access.require_payroll("submit", entry.company)
+	try:
+		period.month(entry.start_date, entry.end_date)
+	except frappe.ValidationError as e:
+		return error_response(_reason(e, ""))
 	slips = [{"status": "Draft"}] if frappe.db.exists("Salary Slip", {"payroll_entry": payroll_entry_id, "docstatus": 0}) else []
 	return error_response(reconcile.submission_state(entry.start_date, slips)["reason"])
 
@@ -705,14 +758,11 @@ def get_salary_slips_summary(company=None, month=None, year=None, employee=None)
 	"""
 	Returns paginated/filtered list of salary slips with PDF print URLs.
 	"""
-	if company and access.can("view"):
-		access.require_company(company)
+	is_hr_admin = access.can("view")
+	filters = access.filters("Salary Slip", company) if is_hr_admin else []
 	try:
-		filters = {}
-		if company:
-			filters["company"] = company
 		if employee:
-			filters["employee"] = employee
+			filters.append(["employee", "=", employee])
 
 		today = getdate()
 		m = int(month) if month else today.month
@@ -721,8 +771,7 @@ def get_salary_slips_summary(company=None, month=None, year=None, employee=None)
 		if month or year:
 			start_date = getdate(f"{y}-{m:02d}-01")
 			# overlap, not containment: a slip whose period straddles the month edge still belongs to it
-			filters["start_date"] = ["<=", get_last_day(start_date)]
-			filters["end_date"] = [">=", start_date]
+			filters += [["start_date", "<=", get_last_day(start_date)], ["end_date", ">=", start_date]]
 
 		# Role-based filtering: HR staff see everyone's slips, everyone else
 		# only their own. This previously only recognized "HR Manager" —
@@ -731,16 +780,11 @@ def get_salary_slips_summary(company=None, month=None, year=None, employee=None)
 		# so a real HR user with "HR User" (not "HR Manager") saw an empty
 		# Salary Slips Hub despite 42 real, submitted slips existing.
 		user = frappe.session.user
-		is_hr_admin = access.can("view")
-		if is_hr_admin:
-			allowed = access.company_filter(company)
-			if allowed:
-				filters["company"] = allowed
 		if not is_hr_admin:
-			filters["docstatus"] = 1  # employees never see draft slips (BUG-16)
+			filters.append(["docstatus", "=", 1])  # employees never see draft slips (BUG-16)
 			emp_id = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "name")
 			if emp_id:
-				filters["employee"] = emp_id
+				filters.append(["employee", "=", emp_id])
 			else:
 				# No active employee linked to user, return empty list safely
 				return success_response({
@@ -754,7 +798,8 @@ def get_salary_slips_summary(company=None, month=None, year=None, employee=None)
 			"Salary Slip",
 			fields=[
 				"name", "employee", "employee_name", "department", "designation",
-				"start_date", "end_date", "gross_pay", "total_deduction", "net_pay",
+				"start_date", "end_date", "gross_pay", "total_deduction", "net_pay", "currency",
+				*(["total_loan_repayment"] if frappe.get_meta("Salary Slip").has_field("total_loan_repayment") else []),
 				"docstatus", "posting_date"
 			],
 			filters=filters,
@@ -764,6 +809,9 @@ def get_salary_slips_summary(company=None, month=None, year=None, employee=None)
 
 		import urllib.parse
 		for s in slips:
+			# HRMS keeps loan repayments apart. Shown as deductions, as in the payroll review.
+			s["precision"] = frappe.get_precision("Salary Slip", "net_pay", currency=s.currency)
+			s["total_deduction"] = round(safe_float(s.total_deduction) + safe_float(s.pop("total_loan_repayment", 0)), s["precision"])
 			safe_name = urllib.parse.quote(s.name)
 			s["pdf_url"] = f"/printview?doctype=Salary+Slip&name={safe_name}"
 
@@ -784,15 +832,14 @@ def get_salary_structures(company=None):
 	so the dropdown is never empty due to a company name mismatch.
 	"""
 	access.require("view")
-	allowed = access.company_filter(company)
-	anywhere = access.company_filter()
-	active = {"is_active": "Yes", "docstatus": 1}
+	anywhere = access.filters("Salary Structure")
+	active = [["is_active", "=", "Yes"], ["docstatus", "=", 1]]
 	structures = []
 	# The company first, then every company the user may see, then drafts too.
 	for filters in (
-		{**active, **({"company": allowed} if allowed else {})},
-		{**active, **({"company": anywhere} if anywhere else {})},
-		{"company": anywhere} if anywhere else {},
+		[*active, *access.filters("Salary Structure", company)],
+		[*active, *anywhere],
+		anywhere,
 	):
 		structures = frappe.get_all("Salary Structure", filters=filters, fields=["name", "company"], order_by="name asc")
 		if structures:
@@ -809,8 +856,7 @@ def get_active_loans(company=None):
 	and just showed a static "get started" card permanently, even with real
 	disbursed loans already in the system.
 	"""
-	access.require("view")
-	allowed = access.company_filter(company)
+	access.require("view_loans")
 	if not frappe.db.exists("DocType", "Loan"):
 		return success_response([])
 
@@ -818,20 +864,14 @@ def get_active_loans(company=None):
 	# Wait, loans in Draft are 0, Sanctioned are submitted (1), and Disbursed is just status.
 	# The user might have skipped disbursement, meaning it's "Sanctioned".
 	# Since it's submitted, docstatus is 1.
-	filters = {"docstatus": 1}
-	if allowed:
-		filters["company"] = allowed
-
-	loans = frappe.get_all(
-		"Loan",
-		filters=filters,
+	loans = _employee_loans(
+		company,
 		fields=[
 			"name", "applicant", "applicant_name", "loan_amount",
 			"monthly_repayment_amount", "status", "posting_date",
 			"disbursement_date", "repayment_periods", "repayment_start_date"
 		],
-		order_by="creation desc",
-		limit_page_length=20,
+		limit=20,
 	)
 
 	missing_names = {l.applicant for l in loans if l.applicant and not l.applicant_name}
@@ -853,7 +893,7 @@ def get_active_loans(company=None):
 			SELECT s.loan, d.payment_date 
 			FROM `tabLoan Repayment Schedule` s
 			JOIN `tabRepayment Schedule` d ON d.parent = s.name
-			WHERE s.loan IN %s AND d.payment_date >= CURDATE()
+			WHERE s.loan IN %s AND s.docstatus = 1 AND d.payment_date >= CURDATE()
 			ORDER BY d.payment_date ASC
 		""", (tuple(loan_names),), as_dict=True)
 		
@@ -871,27 +911,22 @@ def get_active_loans(company=None):
 
 @frappe.whitelist()
 def get_loan_details(loan_name):
-	access.require("view", frappe.db.get_value("Loan", loan_name, "company"))
+	"""What the loan window shows of one employee loan. Never the complete Loan document."""
+	loan = access.require_loan("view_loans", loan_name)
 	try:
-		loan_doc = frappe.get_doc("Loan", loan_name).as_dict()
-		
-		# Ensure applicant name is resolved using dict indexing
-		applicant = loan_doc.get("applicant")
-		applicant_name = loan_doc.get("applicant_name")
-		if applicant and not applicant_name:
-			loan_doc["applicant_name"] = frappe.db.get_value("Employee", applicant, "employee_name")
-			
-		# Fetch repayment schedule
-		schedule_doc_name = frappe.db.get_value("Loan Repayment Schedule", {"loan": loan_name})
-		if schedule_doc_name:
-			schedule_doc = frappe.get_doc("Loan Repayment Schedule", schedule_doc_name)
-			loan_doc["repayment_schedule"] = [row.as_dict() for row in schedule_doc.repayment_schedule]
-		else:
-			loan_doc["repayment_schedule"] = []
-			
-		return success_response(loan_doc)
+		schedule = frappe.db.get_value("Loan Repayment Schedule", {"loan": loan.name, "docstatus": 1}, order_by="creation desc")
+		return success_response({
+			**{f: loan.get(f) for f in (
+				"name", "applicant", "status", "loan_amount", "monthly_repayment_amount", "total_amount_paid",
+				"posting_date", "disbursement_date", "repayment_periods",
+			)},
+			"applicant_name": loan.applicant_name or frappe.db.get_value("Employee", loan.applicant, "employee_name"),
+			"repayment_schedule": frappe.get_all(
+				"Repayment Schedule", filters={"parent": schedule}, fields=["payment_date", "total_payment"], order_by="idx",
+			) if schedule else [],
+		})
 	except Exception as e:
-		return error_response(f"Error fetching loan details: {str(e)}", e)
+		return error_response("Error fetching loan details", e)
 
 
 @frappe.whitelist()
@@ -906,8 +941,8 @@ def get_salary_slip_print_html(salary_slip):
 			return error_response("Salary Slip not found.")
 		
 		if access.can("view"):
-			slip_doc = frappe.get_doc("Salary Slip", salary_slip, ignore_permissions=True)
-			access.require_company(slip_doc.company)
+			slip_doc = frappe.get_doc("Salary Slip", salary_slip)
+			access.require_document("view", slip_doc)
 		else:
 			slip_doc = frappe.get_doc("Salary Slip", salary_slip)
 			emp = frappe.db.get_value("Employee", {"user_id": frappe.session.user}, "name")
@@ -944,11 +979,7 @@ def get_recent_salary_structure_assignments(company=None):
 	confirm an assignment worked short of running payroll and hoping.
 	"""
 	access.require("view")
-	filters = {"docstatus": 1}
-	allowed = access.company_filter(company)
-	if allowed:
-		filters["company"] = allowed
-
+	filters = [["docstatus", "=", 1], *access.filters("Salary Structure Assignment", company)]
 	rows = frappe.get_all(
 		"Salary Structure Assignment",
 		filters=filters,
@@ -966,11 +997,7 @@ def get_active_employees(company=None):
 	Safe alternative to frappe.client.get_list for React components.
 	"""
 	access.require("view")
-	filters = {"status": "Active"}
-	allowed = access.company_filter(company)
-	if allowed:
-		filters["company"] = allowed
-		
+	filters = [["status", "=", "Active"], *access.filters("Employee", company)]
 	# Status can still read Active after a relieving date was set; anyone already relieved must not be offered.
 	employees = frappe.get_all(
 		"Employee", 
@@ -994,8 +1021,9 @@ def assign_salary_structure(employee, salary_structure, from_date, company, base
 	₹0.00. Silently defaulting to 0 here would just keep creating more of
 	the same broken assignments.
 	"""
-	_assert_hr_admin(company)
-	_assert_employee_access([employee])
+	_assert_employee_access([employee], "Salary Structure Assignment")
+	if company:
+		access.require_company(company, "Salary Structure", "Salary Structure Assignment")
 	try:
 		if not employee or not salary_structure or not from_date or not company:
 			return error_response("Missing required fields")

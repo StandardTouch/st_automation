@@ -40,11 +40,11 @@ def before_submit(doc, method=None):
 	if in_service():
 		return
 	protect_managed(doc)
-	access.require("submit", doc.company)
+	access.require_document("submit", doc)
 
 
 def before_discard(doc, method=None):
 	if in_service():
 		return
 	protect_managed(doc)
-	access.require("exclude", doc.company)
+	access.require_document("exclude", doc)

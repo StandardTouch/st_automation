@@ -1,5 +1,6 @@
 import frappe
 from st_automation.api.utils import success_response, error_response
+from st_automation.payroll import access
 
 
 @frappe.whitelist()
@@ -52,6 +53,9 @@ def get_current_user_profile():
 			"is_interviewer": is_interviewer,
 			"is_system_manager": is_system_manager,
 			"is_employee": is_employee,
+			"can_view_payroll": access.can("view"),
+			"can_prepare_payroll": access.can("prepare"),
+			"can_view_loans": access.can("view_loans"),
 			"default_company": default_company,
 			"companies": companies,
 			"csrf_token": frappe.sessions.get_csrf_token(),

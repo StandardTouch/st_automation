@@ -1,6 +1,12 @@
-"""Role and company access for payroll. Every payroll endpoint goes through `require`."""
+"""Role, company and employee access for payroll. Every payroll endpoint goes through this file.
+
+Two things are checked separately. The payroll role says what a user may do (`ROLES`). User
+Permissions say for which records, with the native rule: a permission limited to one document type
+("Applicable For") restricts that document type only, and never opens another one. An operation
+therefore names the document types it reads or writes, and each of them must allow the company.
+"""
 import frappe
-from frappe.core.doctype.user_permission.user_permission import get_user_permissions
+from frappe.permissions import get_allowed_docs_for_doctype, get_user_permissions, has_user_permission
 
 ROLES = {
 	"view": {"HR User", "Payroll Manager", "HR Manager", "Accounts Manager", "System Manager"},
@@ -8,10 +14,11 @@ ROLES = {
 	"prepare_supplementary": {"Payroll Manager", "HR Manager", "System Manager"},
 	"exclude": {"Payroll Manager", "HR Manager", "System Manager"},
 	"submit": {"HR Manager", "System Manager"},
+	"view_loans": {"Payroll Manager", "HR Manager", "Accounts Manager", "System Manager", "Loan Manager"},
 }
 
-# A Company user permission can be limited to one document type; these are the ones payroll reads.
-_APPLIES_TO = {None, "", "Employee", "Payroll Entry", "Salary Slip"}
+_READS = ("Employee", "Salary Structure", "Salary Structure Assignment", "Salary Slip", "Payroll Entry")
+_CALCULATES_WITH = (*_READS, "Additional Salary", "Loan")
 
 
 def can(action, user=None):
@@ -19,30 +26,95 @@ def can(action, user=None):
 	return user == "Administrator" or bool(ROLES[action] & set(frappe.get_roles(user)))
 
 
-def allowed_companies(user=None):
-	"""Companies the user is limited to by User Permissions, or None when unrestricted."""
-	rows = get_user_permissions(user or frappe.session.user).get("Company") or []
-	names = {r.get("doc") for r in rows if r.get("applicable_for") in _APPLIES_TO}
-	return names or None
+def _refuse(message="You do not have permission to perform this action."):
+	frappe.throw(message, frappe.PermissionError)
 
 
-def require(action, company=None):
+def require(action):
 	if not can(action):
-		frappe.throw("You do not have permission to perform this action.", frappe.PermissionError)
+		_refuse()
+
+
+def allowed(linked, doctype):
+	"""Names of `linked` (such as Company) the user is limited to when working with `doctype`.
+	An empty list means there is no limit, as in Frappe."""
+	return get_allowed_docs_for_doctype(get_user_permissions(frappe.session.user).get(linked) or [], doctype)
+
+
+def filters(doctype, company=None):
+	"""List filters with the effect of the user's User Permissions, for `get_all` and `count`.
+
+	`get_list` is not used because it also asks for the native role permission, which payroll roles
+	do not have on every document type.
+	"""
 	if company:
-		require_company(company)
+		require_company(company, doctype)
+	out = [["company", "=", company]] if company else []
+	# Frappe lets a record with an empty link pass, unless strict user permissions are on.
+	empty = [] if frappe.get_system_settings("apply_strict_user_permissions") else [""]
+	links = [(f.fieldname, f.options) for f in frappe.get_meta(doctype).get_link_fields() if not f.ignore_user_permissions]
+	for field, linked in [("name", doctype), *links]:
+		names = allowed(linked, doctype)
+		if names:
+			out.append([field, "in", [*names, *empty]])
+	return out
 
 
-def require_company(company):
-	allowed = allowed_companies()
-	if allowed is not None and company not in allowed:
-		frappe.throw("You do not have access to payroll of this company.", frappe.PermissionError)
+def require_company(company, *doctypes):
+	for doctype in doctypes:
+		names = allowed("Company", doctype)
+		if names and company not in names:
+			_refuse(f"You do not have access to {doctype} records of this company.")
 
 
-def company_filter(company=None):
-	"""Filter value for a list query: the requested company, or everything the user may see."""
-	if company:
-		require_company(company)
-		return company
-	allowed = allowed_companies()
-	return ["in", sorted(allowed)] if allowed is not None else None
+def require_payroll(action, company):
+	"""Access to the payroll of a whole company: its totals show the pay of every employee, so the
+	user must be allowed to see all of them."""
+	require(action)
+	doctypes = _READS if action == "view" else _CALCULATES_WITH
+	doctypes = [d for d in doctypes if frappe.db.exists("DocType", d)]
+	require_company(company, *doctypes)
+	hidden = any(
+		len(limits) > 1 and frappe.db.count(d, limits) != frappe.db.count(d, {"company": company})
+		for d in doctypes if d != "Loan"  # checked one by one when a slip is calculated
+		for limits in [filters(d, company)]
+	)
+	# A permission for some employees also matters while they have no records of a document type yet.
+	named = [["name", "in", names] for names in (allowed("Employee", d) for d in doctypes) if names]
+	everyone = frappe.db.count("Employee", {"company": company})
+	if hidden or (named and frappe.db.count("Employee", [["company", "=", company], *named]) != everyone):
+		_refuse(
+			"Your User Permissions limit you to certain records. Company payroll shows the pay of "
+			"every employee, so it needs access to all employees and salary records of the company."
+		)
+
+
+def require_employees(employees, doctype):
+	"""Creating a `doctype` for employees needs access to them, and to that document type for them."""
+	employees = {e for e in employees if e}
+	known = frappe.get_all("Employee", filters={"name": ["in", list(employees)]}, fields=["name", "company"]) if employees else []
+	limits, names = filters("Employee"), allowed("Employee", doctype)
+	visible = set(frappe.get_all("Employee", filters=[["name", "in", [e.name for e in known]], *limits], pluck="name")) if known and limits else None
+	if any((visible is not None and e.name not in visible) or (names and e.name not in names) for e in known):
+		_refuse(f"You do not have access to {doctype} records of this employee.")
+	for company in {e.company for e in known}:
+		require_company(company, doctype)
+
+
+def require_document(action, doc):
+	"""Role, and the native User Permission check on one document."""
+	require(action)
+	if not has_user_permission(doc, frappe.session.user):
+		_refuse(f"You do not have access to this {doc.doctype}.")
+
+
+def require_loan(action, name):
+	"""An employee loan the user may work with. Loans of customers and others are never payroll."""
+	require(action)
+	doc = frappe.get_doc("Loan", name) if frappe.db.exists("Loan", name) else None
+	if not doc or doc.applicant_type != "Employee" or doc.docstatus == 2:
+		_refuse("This is not an employee loan you can open here.")
+	require_document(action, doc)
+	# Applicant is a dynamic link, which native User Permissions do not look at.
+	require_employees([doc.applicant], "Loan")
+	return doc

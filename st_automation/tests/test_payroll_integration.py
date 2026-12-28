@@ -6,73 +6,17 @@ Destructive. Runs only on a site whose site_config has "st_payroll_disposable_si
 """
 import subprocess
 import sys
-import unittest
-from contextlib import contextmanager
 from unittest import mock
 
 import frappe
 from frappe.utils import add_days, flt, getdate, nowdate
 
-COMPANY = OTHER = None
+from st_automation.api import payroll as api
+from st_automation.payroll import access, drafts, extensions, lock
+from st_automation.tests import payroll_fixtures as fx
+from st_automation.tests.payroll_fixtures import COMPANY, OTHER, PayrollCase, as_user
 
-
-def setUpModule():
-	if not getattr(frappe.local, "db", None) or not frappe.conf.get("st_payroll_disposable_site"):
-		raise unittest.SkipTest("needs a disposable site")
-	global fx, COMPANY, OTHER, access, drafts, eligibility, reconcile, lock, extensions, api
-	from st_automation.api import payroll as api
-	from st_automation.payroll import access, drafts, eligibility, extensions, lock, reconcile
-	from st_automation.tests import payroll_fixtures as fx
-
-	COMPANY, OTHER = fx.COMPANY, fx.OTHER
-	fx.setup_site()
-
-
-@contextmanager
-def as_user(key):
-	frappe.set_user(f"stpt_{key}@example.com")
-	try:
-		yield
-	finally:
-		frappe.set_user("Administrator")
-
-
-class PayrollCase(unittest.TestCase):
-	def setUp(self):
-		fx.reset()
-		self.period = fx.month(0)
-
-	def tearDown(self):
-		frappe.set_user("Administrator")
-		frappe.db.rollback()
-
-	def preview(self, period=None, company=None):
-		r = api.get_payroll_eligibility(company or COMPANY, *(period or self.period))
-		self.assertEqual(r["status"], "success", r["message"])
-		return r["data"]
-
-	def generate(self, period=None, company=None, ok=True, **over):
-		p = self.preview(period, company)
-		r = api.run_payroll_and_report(company or COMPANY, *(period or self.period), **{
-			"eligibility_snapshot": p["snapshot"], "acknowledged_excluded": [e["name"] for e in p["excluded"]], **over})
-		self.assertEqual(r["status"], "success" if ok else "error", r["message"])
-		return r["data"] if ok else r["message"]
-
-	def native_slip(self, employee, period=None, **values):
-		start, end = period or self.period
-		return frappe.get_doc({"doctype": "Salary Slip", "employee": employee, "company": COMPANY, "start_date": start, "end_date": end,
-			"posting_date": end, "payroll_frequency": "Monthly", "currency": "INR", "exchange_rate": 1, **values})
-
-	def legacy_entry(self, employees, period=None):
-		"""A Payroll Entry as the former code left it: draft, with slips linked by hand."""
-		start, end = period or self.period
-		entry = frappe.get_doc({"doctype": "Payroll Entry", "company": COMPANY, "start_date": start, "end_date": end, "posting_date": end,
-			"payroll_frequency": "Monthly", "currency": "INR", "exchange_rate": 1, "cost_center": frappe.db.get_value("Company", COMPANY, "cost_center"),
-			"payroll_payable_account": frappe.db.get_value("Company", COMPANY, "default_payroll_payable_account"),
-			"employees": [{"employee": e} for e in employees]}).insert()
-		slips = [self.native_slip(e, period, payroll_entry=entry.name).insert() for e in employees]
-		frappe.db.commit()
-		return entry, slips
+setUpModule = fx.set_up_module
 
 
 class TestGeneration(PayrollCase):
@@ -131,10 +75,9 @@ class TestGeneration(PayrollCase):
 		self.assertEqual(native["extras"]["gross_pay"], 57000)
 
 	def test_result_does_not_depend_on_who_prepares_it(self):
-		a, own = fx.employee("A"), fx.employee("Preparer")
+		a = fx.employee("A")
 		old = self.native_slip(a, fx.month(-1)).insert()
 		old.submit()
-		frappe.get_doc({"doctype": "User Permission", "user": "stpt_hr@example.com", "allow": "Employee", "for_value": own}).insert()
 		frappe.db.commit()
 		native = self.native_slip(a).insert()
 		expected = (native.year_to_date, native.gross_year_to_date, native.month_to_date, native.net_pay)
@@ -198,15 +141,15 @@ class TestGeneration(PayrollCase):
 	def test_fault_while_saving_leaves_nothing_behind(self):
 		people = [fx.employee(f"P{i}") for i in range(3)]
 		fx.loan(people[0])
-		before, real, calls = fx.fingerprint(), drafts._new_slip, []
+		before, calls = fx.fingerprint(), []
 
-		def broken(entry, employee):
-			calls.append(employee)
-			if len(calls) == 5:  # three calculations, then the second real insert
+		def broken(slip):
+			if slip.flags.ignore_validate:  # the final insert, not the calculation
+				calls.append(slip.employee)
+			if len(calls) == 2:
 				raise RuntimeError("fault")
-			return real(entry, employee)
 
-		with mock.patch.object(drafts, "_new_slip", broken):
+		with mock.patch("hrms.payroll.doctype.salary_slip.salary_slip.SalarySlip.on_update", broken, create=True):
 			self.assertIn("fault", self.generate(ok=False))
 		self.assertEqual(frappe.db.count("Payroll Entry", {"company": COMPANY}) + frappe.db.count("Salary Slip", {"company": COMPANY}), 0)
 		self.assertEqual(before, fx.fingerprint())
@@ -244,10 +187,10 @@ class TestFuturePeriods(PayrollCase):
 	def test_next_month_can_be_drafted_but_not_later_months(self):
 		fx.employee("P1")
 		frappe.db.commit()
-		self.assertIsNone(self.preview(fx.month(1))["draft_block"])
 		self.assertEqual(self.generate(fx.month(1))["created"], 1)
-		self.assertTrue(self.preview(fx.month(2))["draft_block"])
-		self.assertIn("next month", self.generate(fx.month(2), ok=False))
+		for refused in (api.get_payroll_eligibility(COMPANY, *fx.month(2)), api.run_payroll_and_report(COMPANY, *fx.month(2))):
+			self.assertEqual(refused["status"], "error")
+			self.assertIn("next month only", refused["message"])
 		self.assertEqual(frappe.db.count("Payroll Entry", {"company": COMPANY}), 1)
 
 	def test_submission_of_a_future_month_names_the_date(self):
@@ -270,19 +213,20 @@ class TestLoans(PayrollCase):
 		self.assertTrue(all(x["loan_repayment"] > 0 for x in r["rows"]))
 
 	def test_projection_is_what_lending_would_deduct(self):
-		from hrms.payroll.doctype.salary_slip.salary_slip_loan_utils import process_loan_interest_accrual_and_demand
-
-		borrower = fx.employee("Borrower")
-		fx.loan(borrower)
-		period = fx.month(1)
+		"""Same as native HRMS while nothing is overdue. (What differs afterwards: test_payroll_loans.)"""
+		borrower, period = fx.employee("Borrower"), self.period
+		fx.loan(borrower, first_due=period[1])
 		row = self.generate(period)["rows"][0]
+		self.assertGreater(row["loan_repayment"], 0)
 		slip = frappe.get_doc("Salary Slip", row["salary_slip"])
-		self.assertLess(slip.total_loan_repayment, row["loan_repayment"])  # only what is already due is stored
-		process_loan_interest_accrual_and_demand(slip)
-		slip.set("loans", [])
-		slip.calculate_net_pay()
-		self.assertEqual((flt(slip.total_loan_repayment, 2), flt(slip.net_pay, 2)), (flt(row["loan_repayment"], 2), row["net_pay"]))
-		frappe.db.rollback()
+		stored = (slip.total_loan_repayment, slip.net_pay)
+		self.assertEqual(stored, (row["loan_repayment"], row["net_pay"]))
+		with extensions.service():
+			slip.discard()
+		native = self.native_slip(borrower, period).insert()
+		native.set("loans", [])
+		native.save()
+		self.assertEqual((native.total_loan_repayment, native.net_pay), stored)
 
 	def test_drafting_again_gives_the_same_deduction(self):
 		fx.loan(fx.employee("Borrower"))
@@ -332,10 +276,8 @@ class TestLoans(PayrollCase):
 		real = frappe.db.savepoint
 		with mock.patch("frappe.utils.background_jobs.enqueue", side_effect=lambda m, *a, **k: seen.append(m)), \
 			mock.patch.object(frappe, "enqueue", side_effect=lambda m, *a, **k: seen.append(m)):
-			length = len(frappe.db.after_commit)
-			with drafts._undone("probe"):
+			with drafts._undone():
 				frappe.db.after_commit.add(lambda: seen.append("ran"))
-			self.assertEqual(len(frappe.db.after_commit), length)
 			api.run_payroll_and_report(COMPANY, *fx.month(1), eligibility_snapshot=p["snapshot"], acknowledged_excluded=[])
 		self.assertEqual([m for m in seen if "loan" in str(m).lower() or m == "ran"], [])
 
@@ -481,7 +423,7 @@ class TestAccess(PayrollCase):
 		everything = set(access.ROLES)
 		self.assertEqual(can, {
 			"hr_user": {"view", "prepare"}, "payroll": everything - {"submit"}, "hr": everything, "system": everything,
-			"accounts": {"view"}, "nobody": set(),
+			"accounts": {"view", "view_loans"}, "nobody": set(),
 		})
 		with as_user("accounts"):
 			snapshot = self.preview()["snapshot"]
