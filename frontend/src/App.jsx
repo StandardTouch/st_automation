@@ -622,7 +622,7 @@ export function AppContent() {
   const handleExecutePayroll = async (comp, sDate, eDate, rules = {}) => {
     try {
       const res = await payrollApi.runPayrollAndReport(comp, sDate, eDate, undefined, rules.eligibilitySnapshot, rules.acknowledgedExcluded || []);
-      addToast(res.message || 'Payroll completed!', 'success');
+      addToast(res.message || 'Draft payroll prepared.', res.data?.failed?.length ? 'warning' : 'success');
       loadPayroll();
       return res.data;
     } catch (err) {

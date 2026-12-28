@@ -98,6 +98,72 @@ describe('Run payroll rules (UI)', () => {
   });
 });
 
+describe('Existing payroll in the period', () => {
+  const row = (n, status, extra = {}) => ({ salary_slip: `SS-${n}`, employee: `E${n}`, employee_name: `Person ${n}`, status, held: false, issue: null, gross_pay: 100, total_deduction: 10, net_pay: 90, ...extra });
+  const payroll = (over = {}) => ({
+    status: 'requires_attention', status_label: 'Requires attention', total_processed: 3, draft_count: 2, submitted_count: 1, held_count: 1,
+    total_gross: 200, total_deductions: 20, total_net_payout: 180, pending_count: 1,
+    rows: [row(1, 'Submitted'), row(2, 'Draft'), row(3, 'Draft', { held: true, issue: 'Net pay is negative' })],
+    cancelled: [row(4, 'Cancelled')],
+    runs: [{ name: 'PE-1', run_type: 'Legacy', status: 'requires_attention', status_label: 'Requires attention', draft_count: 2, submitted_count: 1 }],
+    submission: { allowed: false, reason: 'Official submission is switched off.' }, ...over,
+  });
+  const withPayroll = (p, pending = ['E5']) => ({ data: { eligible: [{ ...emp(1), state: 'Submitted', salary_slip: 'SS-1' }, emp(5)], excluded: [], pending, snapshot: 'S1', payroll: p } });
+
+  it('says how many already have a slip and prepares only the rest', async () => {
+    callApi.mockResolvedValue(withPayroll(payroll()));
+    mountWizard();
+    expect(await screen.findByTestId('existing-payroll')).toHaveTextContent('already has 3 salary slips: 2 draft, 1 submitted, 1 held');
+    expect(screen.getByTestId('pending-count')).toHaveTextContent('1 already has a salary slip. 1 still to prepare.');
+    expect(screen.getByRole('button', { name: 'Prepare 1 Remaining Employee' })).toBeDisabled();
+  });
+
+  it('shows the status of each document after a refresh, never the state of the browser', async () => {
+    const user = userEvent.setup();
+    callApi.mockResolvedValue(withPayroll(payroll()));
+    mountWizard();
+    await user.click(await screen.findByRole('button', { name: /review salary slips/i }));
+    const status = (name) => screen.getByText(new RegExp(name)).closest('tr').lastElementChild.textContent;
+    expect([status('Person 1'), status('Person 2'), status('Person 3')]).toEqual(['Submitted', 'Draft', 'Held']);
+    expect(screen.getByTestId('payroll-status')).toHaveTextContent('Requires attention');
+    expect(screen.getByTestId('payroll-runs')).toHaveTextContent('PE-1');
+    expect(screen.getByRole('button', { name: /submit official payroll/i })).toBeDisabled();
+    expect(screen.getByText('Official submission is switched off.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancelled (1)' }));
+    expect(status('Person 4')).toBe('Cancelled');
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it('offers nothing to submit once everything is submitted, and nothing to prepare', async () => {
+    const user = userEvent.setup();
+    callApi.mockResolvedValue(withPayroll(payroll({ status: 'payroll_completed', status_label: 'Payroll completed', draft_count: 0, submitted_count: 1, held_count: 0, total_processed: 1, rows: [row(1, 'Submitted')], cancelled: [] }), []));
+    mountWizard();
+    expect(await screen.findByRole('button', { name: /start payroll processing/i })).toBeDisabled();
+    expect(screen.queryByTestId('confirm-period')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /review salary slips/i }));
+    expect(screen.queryByRole('button', { name: /submit official payroll/i })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByTestId('existing-payroll')).toBeInTheDocument();
+  });
+
+  it('sends one request for a double click', async () => {
+    const user = userEvent.setup();
+    callApi.mockResolvedValue({ data: { eligible: [emp(1)], excluded: [], pending: ['E1'], snapshot: 'S1' } });
+    const run = mountWizard();
+    await user.click(await screen.findByTestId('confirm-period'));
+    await user.dblClick(screen.getByRole('button', { name: /start payroll processing/i }));
+    await waitFor(() => expect(run).toHaveBeenCalled());
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('explains why a later month cannot be drafted', async () => {
+    callApi.mockResolvedValue({ data: { eligible: [emp(1)], excluded: [], pending: ['E1'], draft_block: 'Only next month.', snapshot: 'S1' } });
+    mountWizard();
+    expect(await screen.findByTestId('draft-block')).toHaveTextContent('Only next month.');
+    expect(screen.getByRole('button', { name: /start payroll processing/i })).toBeDisabled();
+  });
+});
+
 describe('Payroll dashboard banner', () => {
   const base = { active_employees: 10, assigned_structure_count: 10, missing_structure_count: 0, readiness_score: 100, is_fully_processed: false };
   const show = (summary) => renderWithToast(<PayrollDashboard summary={summary} month={11} year={2026} setMonth={() => {}} setYear={() => {}} onRunPayroll={() => {}} onAssignStructures={() => {}} onViewReadiness={() => {}} />);
@@ -106,6 +172,12 @@ describe('Payroll dashboard banner', () => {
     show(base);
     expect(screen.getByTestId('payroll-readiness-pill')).toHaveTextContent('Ready for November 2026');
     expect(screen.getByRole('button', { name: /run payroll now/i })).toBeEnabled();
+  });
+  it('shows the status of existing salary slips instead of Ready', () => {
+    show({ ...base, payroll_status: 'drafts_generated', payroll_status_label: 'Drafts generated', draft_count: 3, submitted_count: 0, pending_count: 2 });
+    expect(screen.getByTestId('payroll-readiness-pill')).toHaveTextContent('Drafts generated');
+    expect(screen.getByText('3 draft and 0 submitted salary slips. 2 employees still to prepare.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review Payroll' })).toBeEnabled();
   });
   it('is blocked with 0 assigned', () => {
     show({ ...base, assigned_structure_count: 0, missing_structure_count: 10, readiness_score: 0 });

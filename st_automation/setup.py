@@ -10,6 +10,7 @@ def after_install():
 	setup_default_settings()
 	setup_exit_letters()
 	setup_task_share()
+	setup_loan_read()
 	create_default_templates()
 
 
@@ -198,6 +199,48 @@ def setup_custom_fields():
 				"insert_after": "interview_duration_mins",
 			},
 		],
+		# Written by st_automation/payroll only; payroll/guards.py refuses any other change.
+		"Payroll Entry": [
+			{
+				"fieldname": "st_managed",
+				"label": "Managed by HR Operations",
+				"fieldtype": "Check",
+				"insert_after": "status",
+				"read_only": 1,
+				"no_copy": 1,
+			},
+			{
+				"fieldname": "st_run_type",
+				"label": "Payroll Run Type",
+				"fieldtype": "Select",
+				"options": "\nMain\nSupplementary",
+				"insert_after": "st_managed",
+				"read_only": 1,
+				"no_copy": 1,
+			},
+			{
+				"fieldname": "st_original_entry",
+				"label": "Original Payroll Entry",
+				"fieldtype": "Link",
+				"options": "Payroll Entry",
+				"insert_after": "st_run_type",
+				"read_only": 1,
+				"no_copy": 1,
+			},
+		],
+		"Salary Slip": [
+			{
+				"fieldname": "st_projected_loan",
+				"label": "Projected Loan Deduction",
+				"description": "Loan instalments due by the end of the period, calculated when the draft was prepared.",
+				"fieldtype": "Currency",
+				"options": "currency",
+				"insert_after": "net_pay",
+				"read_only": 1,
+				"no_copy": 1,
+				"print_hide": 1,
+			},
+		],
 		"Job Offer": [
 			{
 				"fieldname": "st_section_offer_contract",
@@ -373,3 +416,13 @@ def setup_task_share():
 	for role in ("HR Manager", "HR User"):
 		add_permission("Task", role, 0)
 		update_permission_property("Task", role, 0, "share", 1)
+
+
+def setup_loan_read():
+	"""Calculating a salary slip reads the employee's loans, and Lending checks read access to each
+	loan. Read only. Runs once (install or patch), so an administrator can change it afterwards."""
+	if not frappe.db.exists("DocType", "Loan"):
+		return
+	from frappe.permissions import add_permission
+	for role in ("HR User", "HR Manager", "Payroll Manager", "Accounts Manager", "System Manager"):
+		add_permission("Loan", role, 0)

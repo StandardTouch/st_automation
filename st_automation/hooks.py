@@ -52,6 +52,14 @@ fixtures = [
 	}
 ]
 
+_payroll_guards = {
+	"before_submit": "st_automation.payroll.guards.before_submit",
+	"before_discard": "st_automation.payroll.guards.before_discard",
+	"before_cancel": "st_automation.payroll.guards.protect_managed",
+	"before_update_after_submit": "st_automation.payroll.guards.protect_managed",
+	"on_trash": "st_automation.payroll.guards.protect_managed",
+}
+
 doc_events = {
 	"Employee": {
 		"after_insert": "st_automation.api.onboarding.on_employee_creation",
@@ -64,10 +72,29 @@ doc_events = {
 		"after_insert": "st_automation.api.offer_letter.clear_default_employee"
 	},
 	"Payroll Entry": {
-		"validate": "st_automation.api.salary_slip.block_overlapping_payroll_entry"
+		"validate": [
+			"st_automation.payroll.guards.protect_managed",
+			"st_automation.api.salary_slip.block_overlapping_payroll_entry",
+		],
+		**_payroll_guards
 	},
 	"Salary Slip": {
-		"validate": "st_automation.api.salary_slip.block_overlapping_slip",
-		"before_save": "st_automation.api.salary_slip.before_save"
+		"validate": [
+			"st_automation.payroll.guards.protect_managed",
+			"st_automation.api.salary_slip.block_overlapping_slip",
+		],
+		"before_save": "st_automation.api.salary_slip.before_save",
+		**_payroll_guards
+	}
+}
+
+extend_doctype_class = {
+	"Payroll Entry": ["st_automation.payroll.extensions.ManagedPayrollEntry"],
+	"Salary Slip": ["st_automation.payroll.extensions.ServiceSalarySlip"],
+	"Process Loan Interest Accrual": ["st_automation.payroll.extensions.LoanCompanyAccrual"],
+	"Salary Structure": ["st_automation.payroll.extensions.ServiceReadableStructure"],
+	**{
+		doctype: ["st_automation.payroll.extensions.ScopedLoanDocument"]
+		for doctype in ("Loan Demand", "Loan Interest Accrual", "Process Loan Demand")
 	}
 }

@@ -14,7 +14,8 @@ HR_ROLES = {"System Manager", "HR Manager", "HR User"}
 
 # Every endpoint in these modules is gated to its allowed roles except OPEN_TO_LOGGED_IN.
 MODULE_ROLES = {
-	"payroll": HR_ROLES | {"Payroll Manager"},
+	# Accounts Manager may only read payroll; each function checks the exact action (payroll/access.py).
+	"payroll": HR_ROLES | {"Payroll Manager", "Accounts Manager"},
 	"salary_structure": HR_ROLES | {"Payroll Manager"},
 	"recruitment": HR_ROLES | {"Recruitment Manager"},
 	"offer_letter": HR_ROLES | {"Recruitment Manager"},

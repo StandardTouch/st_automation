@@ -1,0 +1,192 @@
+"""What the payroll documents of a period really say. Read-only.
+
+Statuses always come from the documents: a slip is Submitted only when its docstatus
+says so, and a run is completed only when its accounting exists. The Payroll Entry's own
+docstatus is never taken as proof of anything.
+"""
+import frappe
+from frappe.utils import flt, formatdate, get_first_day, add_months, getdate, nowdate
+
+from st_automation.payroll import access
+from st_automation.payroll.lock import is_locked
+
+LABELS = {
+	"ready": "Ready to process",
+	"drafts_generated": "Drafts generated",
+	"processing": "Processing",
+	"payroll_completed": "Payroll completed",
+	"payment_completed": "Payment completed",
+	"failed": "Failed",
+	"requires_attention": "Requires attention",
+	"empty": "No salary slips",
+	"nothing_to_process": "Nothing to process",
+}
+# The period shows the status of its least advanced run.
+_ORDER = ("requires_attention", "failed", "drafts_generated", "payroll_completed", "payment_completed")
+
+
+def period_state(company, start_date, end_date):
+	"""Runs, salary slips, totals and derived status of every payroll document in the period."""
+	period = {"company": company, "start": getdate(start_date), "end": getdate(end_date)}
+	rows = _slip_rows(period)
+	live = [r for r in rows if r["status"] != "Cancelled"]
+	runs = _runs(period, live)
+	unlinked = [r for r in live if not r["payroll_entry"]]
+
+	statuses = {r["status"] for r in runs} - {"empty"}
+	if unlinked or any(r["payroll_entry"] and r["payroll_entry"] not in {x["name"] for x in runs} for r in live):
+		statuses.add("requires_attention")
+	if is_locked(company):
+		status = "processing"
+	else:
+		status = next((s for s in _ORDER if s in statuses), "ready")
+	return {
+		"company": company,
+		"start_date": str(period["start"]),
+		"end_date": str(period["end"]),
+		"status": status,
+		"status_label": LABELS[status],
+		"runs": runs,
+		"rows": live,
+		"cancelled": [r for r in rows if r["status"] == "Cancelled"],
+		**totals(live),
+		"submission": submission_state(period["start"], live),
+	}
+
+
+def report_row(s):
+	"""One salary slip for the screen.
+
+	`total_deduction` includes loan repayments, which HRMS keeps in a separate field. A draft
+	made by the service stores only instalments that are already due and carries the full
+	amount for the period in `st_projected_loan`: that figure is the one to review.
+	"""
+	status = {0: "Draft", 1: "Submitted", 2: "Cancelled"}[s.docstatus]
+	loan_due, loan = flt(s.total_loan_repayment), flt(s.total_loan_repayment)
+	if status == "Draft" and s.get("managed"):
+		loan = flt(s.get("st_projected_loan"))
+	net = round(flt(s.net_pay) + loan_due - loan, 2)
+
+	issues = []
+	if status == "Draft" and net < 0:
+		issues.append("Net pay is negative" + (f": loan repayment of {loan:,.2f} exceeds earnings" if loan else ""))
+	if status != "Cancelled" and not s.payroll_entry:
+		issues.append("Not linked to a payroll entry")
+	if status == "Submitted":
+		if s.payroll_entry and s.get("entry_docstatus") != 1:
+			issues.append("Payroll entry is not submitted")
+		if flt(s.gross_pay) and not (s.get("accrual_docstatus") == 1 and s.get("accrual_posted")):
+			issues.append("Salary accrual is missing from accounting")
+		if s.get("loans_without_repayment"):
+			issues.append("Loan deduction has no loan repayment")
+	return {
+		"salary_slip": s.name, "employee": s.employee, "employee_name": s.employee_name,
+		"payroll_entry": s.payroll_entry or None, "status": status,
+		"gross_pay": flt(s.gross_pay), "loan_repayment": loan,
+		"total_deduction": round(flt(s.total_deduction) + loan, 2), "net_pay": net,
+		"held": status == "Draft" and net < 0,
+		"issue": "; ".join(issues) or None,
+	}
+
+
+def totals(rows):
+	"""Totals over payable slips only; held slips are counted but never summed."""
+	payable = [r for r in rows if not r["held"]]
+	return {
+		"total_processed": len(rows),
+		"draft_count": sum(r["status"] == "Draft" for r in rows),
+		"submitted_count": sum(r["status"] == "Submitted" for r in rows),
+		"held_count": len(rows) - len(payable),
+		"total_gross": round(sum(r["gross_pay"] for r in payable), 2),
+		"total_deductions": round(sum(r["total_deduction"] for r in payable), 2),
+		"total_net_payout": round(sum(r["net_pay"] for r in payable), 2),
+	}
+
+
+def run_status(entry, rows, paid=0):
+	"""Status of one Payroll Entry from its live salary slips."""
+	if not rows:
+		return "failed" if entry.status == "Failed" else "empty"
+	kinds = {r["status"] for r in rows}
+	if kinds == {"Draft"}:
+		return "drafts_generated"
+	if len(kinds) > 1 or any(r["issue"] for r in rows):
+		return "requires_attention"
+	net = round(sum(r["net_pay"] for r in rows), 2)
+	return "payment_completed" if net and round(flt(paid), 2) >= net else "payroll_completed"
+
+
+def draft_block(start_date):
+	"""Why drafts may not be generated for this period yet, else None."""
+	latest = get_first_day(add_months(nowdate(), 1))
+	if getdate(start_date) > getdate(latest):
+		return (
+			f"Drafts can be prepared for the current month and the next month only (up to {formatdate(latest, 'MMMM yyyy')}). "
+			"Salaries, attendance and loans of later months will still change."
+		)
+	return None
+
+
+def submission_state(start_date, rows):
+	"""Whether official submission is possible, and the reason shown when it is not."""
+	if not any(r["status"] == "Draft" for r in rows):
+		reason = "There are no draft salary slips to submit."
+	elif not access.can("submit"):
+		reason = "Only an HR Manager or System Manager can submit payroll officially."
+	elif getdate(start_date) > getdate(nowdate()):
+		reason = f"This period has not started. Official submission opens on {formatdate(start_date)}."
+	else:
+		reason = (
+			"Official submission is switched off until submission, accounting and loan repayments "
+			"are processed together. Drafts can be prepared and reviewed."
+		)
+	return {"allowed": False, "reason": reason}
+
+
+def _slip_rows(period):
+	lending = frappe.db.exists("DocType", "Loan Repayment") and frappe.db.exists("DocType", "Salary Slip Loan")
+	unpaid = """(select count(*) from `tabSalary Slip Loan` l
+		left join `tabLoan Repayment` lr on lr.name = l.loan_repayment_entry
+		where l.parent = s.name and l.parenttype = 'Salary Slip' and l.total_payment > 0
+		and ifnull(lr.docstatus, 0) != 1)""" if lending else "0"
+	loan = "s.total_loan_repayment" if lending else "0"
+	return [report_row(s) for s in frappe.db.sql(
+		f"""select s.name, s.employee, s.employee_name, s.docstatus, s.payroll_entry, s.gross_pay,
+			s.total_deduction, {loan} as total_loan_repayment, s.net_pay, s.st_projected_loan,
+			pe.st_managed as managed, pe.docstatus as entry_docstatus, je.docstatus as accrual_docstatus,
+			exists(select 1 from `tabGL Entry` gl where gl.voucher_type = 'Journal Entry'
+				and gl.voucher_no = s.journal_entry and gl.is_cancelled = 0) as accrual_posted,
+			{unpaid} as loans_without_repayment
+		from `tabSalary Slip` s
+		left join `tabPayroll Entry` pe on pe.name = s.payroll_entry
+		left join `tabJournal Entry` je on je.name = s.journal_entry
+		where s.company = %(company)s and s.start_date <= %(end)s and s.end_date >= %(start)s
+		order by s.employee_name, s.name""",
+		period, as_dict=True,
+	)]
+
+
+def _runs(period, live):
+	entries = frappe.db.sql(
+		"""select pe.name, pe.docstatus, pe.status, pe.st_managed, pe.st_run_type, pe.start_date, pe.end_date,
+			(select sum(a.debit_in_account_currency) from `tabJournal Entry Account` a
+				join `tabJournal Entry` j on j.name = a.parent
+				where j.docstatus = 1 and j.voucher_type in ('Bank Entry', 'Cash Entry')
+				and a.reference_type = 'Payroll Entry' and a.reference_name = pe.name) as paid
+		from `tabPayroll Entry` pe
+		where pe.company = %(company)s and pe.docstatus < 2
+			and pe.start_date <= %(end)s and pe.end_date >= %(start)s
+		order by pe.creation""",
+		period, as_dict=True,
+	)
+	runs = []
+	for e in entries:
+		rows = [r for r in live if r["payroll_entry"] == e.name]
+		status = run_status(e, rows, e.paid)
+		runs.append({
+			"name": e.name, "managed": bool(e.st_managed), "run_type": e.st_run_type or "Legacy",
+			"start_date": str(e.start_date), "end_date": str(e.end_date),
+			"document_status": "Submitted" if e.docstatus else "Draft",
+			"status": status, "status_label": LABELS[status], **totals(rows),
+		})
+	return runs

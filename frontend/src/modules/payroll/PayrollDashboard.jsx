@@ -43,8 +43,12 @@ export function PayrollDashboard({
   // Backend run_payroll_and_report already rejects a run with zero eligible
   // employees, so that case disables the button. Partial coverage is allowed
   // (existing behavior) but is shown as a warning, never as "Ready".
+  // Salary slips that already exist win over readiness: the status comes from the documents.
+  const hasPayroll = summary?.payroll_status && !['ready', 'nothing_to_process'].includes(summary.payroll_status);
   const readyState = summary?.is_fully_processed
     ? 'done'
+    : hasPayroll
+      ? 'existing'
     : (!summary || activeEmployees === 0)
       ? 'unknown'
       : assignedCount === 0
@@ -55,6 +59,7 @@ export function PayrollDashboard({
   const monthName = months.find(m => m.num === month)?.name;
   const banner = {
     done: { pill: `Completed for ${monthName} ${year}`, title: 'Payroll Completed for this Period' },
+    existing: { pill: summary?.payroll_status_label, title: `Payroll for ${monthName} ${year} is in progress` },
     unknown: { pill: `${monthName} ${year}`, title: 'Monthly Payroll' },
     blocked: { pill: 'Action needed', title: "Payroll isn't ready" },
     partial: { pill: `Partly ready · ${missingCount} need setup`, title: 'Payroll can run for some employees' },
@@ -125,9 +130,10 @@ export function PayrollDashboard({
           </h3>
           <p className="text-sm text-gray-700 dark:text-slate-200">
             {readyState === 'done' && `Generated and submitted ${summary?.processed_slips_count} salary slips. Total payout: ${formatCurrency(summary?.total_net_payout)}.`}
+            {readyState === 'existing' && `${summary.draft_count || 0} draft and ${summary.submitted_count || 0} submitted salary slips.${summary.pending_count ? ` ${summary.pending_count} employees still to prepare.` : ''}`}
             {readyState === 'blocked' && `None of the ${activeEmployees} active employees has a salary structure assigned, so payroll cannot run yet.`}
             {readyState === 'partial' && `${missingCount} of ${activeEmployees} active employees have no salary structure and will be skipped.`}
-            {readyState === 'ready' && 'Our 1-click runner creates salary slips, adds bonuses, and submits for all active employees.'}
+            {readyState === 'ready' && 'Prepares draft salary slips with bonuses and loan instalments for review.'}
             {readyState === 'unknown' && (isLoading ? 'Loading payroll readiness…' : 'No active employees found for this company.')}
           </p>
         </div>
@@ -152,7 +158,7 @@ export function PayrollDashboard({
               disabled={readyState === 'unknown'}
               className="shadow-glow w-full sm:w-auto"
             >
-              {readyState === 'done' ? 'Re-Run / Review Payroll' : readyState === 'partial' ? 'Review & Run Payroll' : 'Run Payroll Now'}
+              {readyState === 'done' || readyState === 'existing' ? 'Review Payroll' : readyState === 'partial' ? 'Review & Run Payroll' : 'Run Payroll Now'}
             </Button>
           )}
           {(readyState === 'blocked' || readyState === 'partial') && (
