@@ -72,6 +72,11 @@ Roles decide the action, User Permissions decide the records.
 - The app grants no permission on Loan. Loans are read through endpoints that return only employee loans,
   only the fields on the screen. While a slip is calculated, Lending needs read access to the loan: it is
   shared with the session user inside the transaction that is rolled back, so nobody ever gains it.
+- Creating and disbursing loans are not payroll actions. `access.require_lending` asks for the native
+  create and submit permission on Loan and Loan Disbursement, and the documents are saved with the
+  permissions of the session user. HRMS also needs read access to the employee. In practice that is the
+  Loan Manager role together with HR User or HR Manager. Creating and disbursing in one step saves both
+  documents or none.
 
 ## Background runs
 

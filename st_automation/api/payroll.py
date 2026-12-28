@@ -521,119 +521,39 @@ def get_loan_preview(employee, amount, tenure_months, loan_product=None):
 def create_loan_and_disburse(employee, amount, tenure_months, monthly_repayment_amount=None, loan_product=None, custom_moratorium=0, disbursement_date=None, disburse=1):
 	"""
 	Guided Loan Wizard Execution:
-	Creates Loan Document and optionally creates Disbursement immediately.
+	Creates the Loan and, when asked, its Disbursement. All or nothing: if any step fails, neither
+	document exists afterwards.
 	"""
-	_assert_employee_access([employee], "Loan")
+	disburse = safe_int(disburse, 1)
+	access.require_lending("Loan")
+	if disburse:
+		access.require_lending("Loan Disbursement")
 	try:
+		emp_data = frappe.db.get_value("Employee", employee, ["name", "employee_name", "company", "status"], as_dict=True)
+		if not emp_data:
+			return error_response(f"Employee {employee} not found.")
+		access.require_employees([emp_data.name], "Loan")
+		if disburse:
+			access.require_employees([emp_data.name], "Loan Disbursement")
+
 		amt = safe_float(amount)
 		tenure = safe_int(tenure_months, 12)
 		moratorium = safe_int(custom_moratorium, 0)
-		disb_date = getdate(disbursement_date) if disbursement_date else nowdate()
-		disburse = safe_int(disburse, 1)
-
+		disb_date = getdate(disbursement_date) if disbursement_date else getdate(nowdate())
 		if amt <= 0 or tenure <= 0:
 			return error_response("Amount and tenure must be greater than zero.")
-
-		if getdate(disb_date) > getdate(nowdate()):
+		if disb_date > getdate(nowdate()):
 			return error_response("Disbursement date cannot be in the future.")
+		if emp_data.status != "Active":
+			return error_response(f"{emp_data.employee_name} is not an active employee.")
 
-		if not frappe.db.exists("DocType", "Loan"):
-			return error_response("ERPNext Loan / Lending module is not installed or enabled.")
-
-		emp_data = frappe.db.get_value("Employee", employee, ["employee_name", "company"], as_dict=True)
-		if not emp_data:
-			return error_response(f"Employee {employee} not found.")
-
-		company = emp_data.company
-
-		# Self-healing: Ensure company loan accrual frequency is set
-		company_doc = frappe.get_doc("Company", company)
-		if hasattr(company_doc, "loan_accrual_frequency") and not company_doc.loan_accrual_frequency:
-			company_doc.loan_accrual_frequency = "Monthly"
-			company_doc.save(ignore_permissions=True)
-			frappe.db.commit()
-
-		if not loan_product:
-			products = frappe.get_all("Loan Product", limit=1, pluck="name")
-			loan_product = products[0] if products else None
-			
-		# Ensure the Loan Product is explicitly a Term Loan (required for Repay From Salary)
-		if loan_product:
-			product_doc = frappe.get_doc("Loan Product", loan_product)
-			if not product_doc.is_term_loan:
-				product_doc.is_term_loan = 1
-				product_doc.flags.ignore_permissions = True
-				product_doc.save()
-
-		if not monthly_repayment_amount:
-			monthly_repayment_amount = round(amt / tenure, 2)
-
-		# 1. Create Loan Document
-		loan_doc = frappe.new_doc("Loan")
-		loan_doc.applicant_type = "Employee"
-		loan_doc.applicant = employee
-		loan_doc.company = company
-		loan_doc.loan_amount = amt
-		loan_doc.repayment_periods = tenure
-		loan_doc.monthly_repayment_amount = safe_float(monthly_repayment_amount)
-		loan_doc.is_term_loan = 1
-		loan_doc.repayment_start_date = frappe.utils.get_first_day(frappe.utils.add_months(disb_date, 1))
-		loan_doc.moratorium_tenure = moratorium
-		if hasattr(loan_doc, "repay_from_salary"):
-			loan_doc.repay_from_salary = 1
-
-		if loan_product:
-			loan_doc.loan_product = loan_product
-
-		# Fetch fallback accounts
-		payment_account = frappe.db.get_value("Account", {"company": company, "account_type": "Cash"})
-		if not payment_account:
-			payment_account = frappe.db.get_value("Account", {"company": company, "root_type": "Asset", "is_group": 0})
-			
-		loan_account = frappe.db.get_value("Account", {"company": company, "account_type": "Receivable"})
-		if not loan_account:
-			loan_account = frappe.db.get_value("Account", {"company": company, "root_type": "Asset", "is_group": 0})
-		
-		loan_doc.payment_account = payment_account
-		loan_doc.loan_account = loan_account
-		
-		# Income accounts
-		income_account = frappe.db.get_value("Account", {"company": company, "root_type": "Income", "is_group": 0})
-		if not income_account:
-			income_account = frappe.db.get_value("Account", {"company": company, "is_group": 0})
-		
-		loan_doc.interest_income_account = income_account
-		loan_doc.penalty_income_account = income_account
-
-		loan_doc.posting_date = disb_date
-		loan_doc.flags.ignore_permissions = True
-		loan_doc.flags.ignore_mandatory = True
-		loan_doc.insert(ignore_permissions=True)
+		loan_doc = _new_employee_loan(emp_data, amt, tenure, moratorium, monthly_repayment_amount, loan_product, disb_date)
+		loan_doc.insert()
 		loan_doc.submit()
-
-		disbursement_name = None
-		if disburse and frappe.db.exists("DocType", "Loan Disbursement"):
-			# 2. Automatically Create & Submit Loan Disbursement
-			try:
-				disbursement = frappe.new_doc("Loan Disbursement")
-				disbursement.against_loan = loan_doc.name
-				disbursement.applicant_type = "Employee"
-				disbursement.applicant = employee
-				disbursement.company = company
-				disbursement.disbursed_amount = amt
-				disbursement.disbursement_date = disb_date
-				disbursement.payment_account = payment_account
-				disbursement.flags.ignore_permissions = True
-				disbursement.flags.ignore_mandatory = True
-				disbursement.insert(ignore_permissions=True)
-				disbursement.submit()
-				disbursement_name = disbursement.name
-			except Exception as disb_err:
-				frappe.log_error(f"Loan disbursement note: {disb_err}", "st_automation Loan")
-
+		disbursement_name = _disburse(loan_doc, disb_date) if disburse else None
 		frappe.db.commit()
 
-		msg = f"Loan of ₹{amt:,.2f} disbursed for {emp_data.employee_name}!" if disburse else f"Loan of ₹{amt:,.2f} sanctioned for {emp_data.employee_name}!"
+		msg = f"Loan of ₹{amt:,.2f} {'disbursed' if disburse else 'sanctioned'} for {emp_data.employee_name}!"
 		return success_response({
 			"loan_name": loan_doc.name,
 			"disbursement_name": disbursement_name,
@@ -641,41 +561,88 @@ def create_loan_and_disburse(employee, amount, tenure_months, monthly_repayment_
 			"employee_name": emp_data.employee_name,
 			"amount": amt,
 			"tenure": tenure,
-			"monthly_installment": monthly_repayment_amount,
+			"monthly_installment": loan_doc.monthly_repayment_amount,
 			"moratorium": moratorium
 		}, message=msg)
+	except frappe.PermissionError:
+		frappe.db.rollback()
+		raise
 	except Exception as e:
-		return error_response(f"Error creating loan: {str(e)}", e)
+		# An error answer is committed like any other: undo the documents saved so far.
+		frappe.db.rollback()
+		return error_response(f"Nothing was saved. The loan could not be {'created and disbursed' if disburse else 'created'}: {_reason(e, 'unexpected error')}", e)
+
+
+def _new_employee_loan(emp_data, amount, tenure, moratorium, monthly_repayment_amount, loan_product, date):
+	"""An unsaved Loan. Accounts and interest come from the Loan Product, as in Lending."""
+	company = emp_data.company
+	loan_product = loan_product or frappe.db.get_value("Loan Product", {"company": company, "is_term_loan": 1, "disabled": 0})
+	product = frappe.db.get_value("Loan Product", loan_product, ["company", "is_term_loan"], as_dict=True) if loan_product else None
+	if not product:
+		frappe.throw(f"Create a term loan Loan Product for {company} first.")
+	if product.company != company:
+		frappe.throw(f"Loan Product {loan_product} belongs to {product.company}, the employee to {company}.")
+	if not product.is_term_loan:
+		frappe.throw(f"Loan Product {loan_product} is not a term loan, so it cannot be repaid from salary.")
+	loan = frappe.new_doc("Loan")
+	loan.update({
+		"applicant_type": "Employee",
+		"applicant": emp_data.name,
+		"company": company,
+		"loan_product": loan_product,
+		"loan_amount": amount,
+		"repayment_periods": tenure,
+		"monthly_repayment_amount": safe_float(monthly_repayment_amount) or round(amount / tenure, 2),
+		"is_term_loan": 1,
+		"repayment_start_date": frappe.utils.get_first_day(add_months(date, 1)),
+		"moratorium_tenure": moratorium,
+		"repay_from_salary": 1,
+		"posting_date": date,
+	})
+	return loan
+
+
+def _disburse(loan, date):
+	"""Disburse what is still open on the loan, with the permissions of the session user. Returns the
+	name only after the disbursement, the loan and the ledger were read back."""
+	paid = safe_float(frappe.db.get_value("Loan", loan.name, "disbursed_amount"))
+	doc = frappe.new_doc("Loan Disbursement")
+	doc.update({
+		"against_loan": loan.name, "applicant_type": "Employee", "applicant": loan.applicant, "company": loan.company,
+		"disbursed_amount": safe_float(loan.loan_amount) - paid, "disbursement_date": date,
+	})
+	doc.insert()
+	doc.submit()
+	booked = not cint(frappe.db.get_value("Company", loan.company, "enable_loan_accounting")) or frappe.db.exists(
+		"GL Entry", {"voucher_type": "Loan Disbursement", "voucher_no": doc.name, "is_cancelled": 0})
+	saved = frappe.db.get_value("Loan Disbursement", doc.name, "docstatus")
+	status, total = frappe.db.get_value("Loan", loan.name, ["status", "disbursed_amount"])
+	if saved != 1 or status not in ("Disbursed", "Active") or safe_float(total) <= paid or not booked:
+		frappe.throw(f"The disbursement of loan {loan.name} was not completed by Lending or has no accounting entry.")
+	return doc.name
 
 
 @frappe.whitelist()
 def disburse_loan(loan_name, disbursement_date=None):
 	"""Disburse an already sanctioned loan."""
-	_assert_hr_admin()
+	access.require_lending("Loan Disbursement")
 	loan_doc = access.require_loan("view_loans", loan_name)
+	access.require_employees([loan_doc.applicant], "Loan Disbursement")
 	try:
-		if loan_doc.status not in ["Sanctioned", "Partially Disbursed"]:
+		if loan_doc.docstatus != 1 or loan_doc.status not in ["Sanctioned", "Partially Disbursed"]:
 			return error_response(f"Loan {loan_name} is in '{loan_doc.status}' status. Only Sanctioned loans can be disbursed.")
-
-		disb_date = getdate(disbursement_date) if disbursement_date else nowdate()
-		
-		disbursement = frappe.new_doc("Loan Disbursement")
-		disbursement.against_loan = loan_doc.name
-		disbursement.applicant_type = "Employee"
-		disbursement.applicant = loan_doc.applicant
-		disbursement.company = loan_doc.company
-		disbursement.disbursed_amount = loan_doc.loan_amount
-		disbursement.disbursement_date = disb_date
-		disbursement.payment_account = loan_doc.payment_account
-		disbursement.flags.ignore_permissions = True
-		disbursement.flags.ignore_mandatory = True
-		disbursement.insert(ignore_permissions=True)
-		disbursement.submit()
-		
+		date = getdate(disbursement_date) if disbursement_date else getdate(nowdate())
+		if date > getdate(nowdate()):
+			return error_response("Disbursement date cannot be in the future.")
+		name = _disburse(loan_doc, date)
 		frappe.db.commit()
-		return success_response({"disbursement_name": disbursement.name}, message=f"Loan {loan_name} has been disbursed!")
+		return success_response({"disbursement_name": name}, message=f"Loan {loan_name} has been disbursed!")
+	except frappe.PermissionError:
+		frappe.db.rollback()
+		raise
 	except Exception as e:
-		return error_response(f"Error disbursing loan: {str(e)}", e)
+		frappe.db.rollback()
+		return error_response(f"Loan {loan_name} was not disbursed: {_reason(e, 'unexpected error')}", e)
 
 
 @frappe.whitelist()

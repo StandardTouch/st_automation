@@ -253,6 +253,8 @@ export function AppContent() {
   const canViewPayroll = userProfile?.can_view_payroll ?? isHRStaff;
   const canPreparePayroll = userProfile?.can_prepare_payroll ?? isHRStaff;
   const canViewLoans = userProfile?.can_view_loans ?? isHRStaff;
+  const canCreateLoans = userProfile?.can_create_loans ?? false; // Lending permissions, not payroll roles
+  const canDisburseLoans = userProfile?.can_disburse_loans ?? false;
   const payrollRequest = React.useRef(0);
   const [payrollError, setPayrollError] = useState('');
   const loadPayroll = useCallback(async () => {
@@ -709,7 +711,7 @@ export function AppContent() {
               ? [{ label: 'Add Candidate', run: () => setIsQuickAddOpen(true) }] : []),
             ...((userProfile?.is_hr_admin || userProfile?.is_system_manager) ? [
               { label: 'Quick Incentive', run: () => setIsQuickIncentiveOpen(true) },
-              ...(FEATURES.loans ? [{ label: 'New Loan Application', run: () => setIsLoanWizardOpen(true) }] : []),
+              ...(FEATURES.loans && canCreateLoans ? [{ label: 'New Loan Application', run: () => setIsLoanWizardOpen(true) }] : []),
             ] : []),
           ]}
         />
@@ -848,7 +850,7 @@ export function AppContent() {
               onRunPayroll={() => setActiveTab('run-payroll')}
               onQuickIncentive={() => setIsQuickIncentiveOpen(true)}
               onBulkIncentive={() => setIsBulkIncentiveOpen(true)}
-              onNewLoan={FEATURES.loans && canPreparePayroll ? () => setIsLoanWizardOpen(true) : undefined}
+              onNewLoan={FEATURES.loans && canCreateLoans ? () => setIsLoanWizardOpen(true) : undefined}
               onViewSalarySlips={() => setActiveTab('salary-slips')}
               onAssignStructures={() => setActiveTab('salary-structures')}
               onViewReadiness={() => setActiveTab('diagnostics')}
@@ -877,6 +879,8 @@ export function AppContent() {
               company={selectedCompany}
               loans={activeLoans}
               readOnly={!canPreparePayroll}
+              canCreate={canCreateLoans}
+              canDisburse={canDisburseLoans}
               isLoading={isPayrollLoading}
               onRefresh={loadPayroll}
             />
@@ -1007,7 +1011,7 @@ export function AppContent() {
         isOpen={isLoanWizardOpen}
         onClose={() => setIsLoanWizardOpen(false)}
         onCreateLoan={handleCreateLoan}
-        onDisburseLoan={handleDisburseOnly}
+        onDisburseLoan={canDisburseLoans ? handleDisburseOnly : undefined}
         isSubmitting={isActionLoading}
       />}
 

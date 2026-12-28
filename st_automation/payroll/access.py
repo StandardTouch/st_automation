@@ -35,6 +35,18 @@ def require(action):
 		_refuse()
 
 
+def can_lend(doctype):
+	"""Creating a Loan and paying it out are financial actions. No payroll role includes them: the
+	native permission on the Lending document decides, as in Desk. Lending also reads the Loan."""
+	return bool(frappe.db.exists("DocType", doctype)) and all(
+		frappe.has_permission(d, p) for d, p in (("Loan", "read"), (doctype, "create"), (doctype, "submit")))
+
+
+def require_lending(doctype):
+	if not can_lend(doctype):
+		_refuse(f"This needs permission to create and submit {doctype} records in Lending, for example with the Loan Manager role.")
+
+
 def allowed(linked, doctype):
 	"""Names of `linked` (such as Company) the user is limited to when working with `doctype`.
 	An empty list means there is no limit, as in Frappe."""

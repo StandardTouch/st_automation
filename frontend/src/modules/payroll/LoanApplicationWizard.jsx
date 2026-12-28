@@ -374,15 +374,15 @@ export function LoanApplicationWizard({ isOpen, onClose, onCreateLoan, onDisburs
             <h3 className="text-xl font-bold text-brand-black dark:text-slate-50">Loan Sanctioned Successfully!</h3>
             <p className="text-brand-grey max-w-sm mx-auto">
               The loan has been created and is now in the Sanctioned state.
-              Would you like to disburse the funds now?
+              {onDisburseLoan ? 'Would you like to disburse the funds now?' : 'Someone with disbursement permission in Lending can pay it out.'}
             </p>
             <div className="flex gap-4 justify-center mt-6">
               <Button variant="outline" onClick={onClose} disabled={isSubmitting}>
-                Skip for Later
+                {onDisburseLoan ? 'Skip for Later' : 'Close'}
               </Button>
-              <Button className="bg-emerald-500 hover:bg-emerald-600 text-white border-0" onClick={handleDisburseNow} isLoading={isSubmitting}>
+              {onDisburseLoan && <Button className="bg-emerald-500 hover:bg-emerald-600 text-white border-0" onClick={handleDisburseNow} isLoading={isSubmitting}>
                 Disburse Now
-              </Button>
+              </Button>}
             </div>
           </div>
         )}

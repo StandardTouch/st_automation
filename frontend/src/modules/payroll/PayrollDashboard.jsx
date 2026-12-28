@@ -62,7 +62,7 @@ export function PayrollDashboard({
           : 'ready';
   const monthName = months.find(m => m.num === month)?.name;
   // The server leaves the count out for roles that may not look at loans.
-  const showLoans = summary?.active_loans_count != null && (onNewLoan || readOnly);
+  const showLoans = summary?.active_loans_count != null;
   const banner = {
     done: { pill: `Completed for ${monthName} ${year}`, title: 'Payroll Completed for this Period' },
     existing: { pill: summary?.payroll_status_label, title: `Payroll for ${monthName} ${year} is in progress` },
