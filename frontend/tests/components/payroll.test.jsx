@@ -288,18 +288,18 @@ describe('Payroll review', () => {
     expect(await screen.findByTestId('test-mode')).toHaveTextContent('Switch it off before real salaries');
   });
 
-  it('discards old drafts only after confirmation', async () => {
+  it('discards old payroll only after confirmation', async () => {
     const user = userEvent.setup();
-    const old = { main_blocked: 'PE-OLD', old_drafts: ['PE-OLD'], runs: [{ name: 'PE-OLD', run_type: 'Legacy', total_processed: 1 }] };
+    const old = { main_blocked: 'PE-OLD', old_payroll: { runs: ['PE-OLD'], slips: ['S1', 'S2'], submitted: 1 } };
     callApi.mockResolvedValue(overview([person(1, 'ready')], { payroll: old }));
     mountWizard();
-    const calls = () => callApi.mock.calls.filter(([m]) => /discard_old_drafts/.test(m)).length;
-    await user.click(await screen.findByRole('button', { name: 'Discard Old Drafts' }));
+    const calls = () => callApi.mock.calls.filter(([m]) => /discard_old_payroll/.test(m)).length;
+    await user.click(await screen.findByRole('button', { name: 'Discard Old Payroll' }));
     const dialog = await screen.findByRole('dialog');
-    expect(dialog).toHaveTextContent('1 draft salary slip of PE-OLD');
+    expect(dialog).toHaveTextContent(/2 salary slips.*1 of them submitted.*owe these amounts again/);
     expect(calls()).toBe(0);
     callApi.mockResolvedValue(overview([person(1)]));
-    await user.click(within(dialog).getByRole('button', { name: 'Discard Old Drafts' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Discard Old Payroll' }));
     await waitFor(() => expect(calls()).toBe(1));
     await waitFor(() => expect(screen.queryByTestId('main-blocked')).toBeNull());
   });
@@ -451,6 +451,21 @@ describe('Official submission', () => {
     mountWizard();
     expect(await screen.findByText('Submitting payroll for November 2026')).toBeInTheDocument();
     expect(await screen.findByTestId('submission-result', {}, { timeout: 3000 })).toHaveTextContent('Payroll Submitted Successfully');
+  });
+});
+
+describe('Payroll prepared without a job', () => {
+  it('opens the review, not the result of an earlier submission', async () => {
+    const user = userEvent.setup();
+    const job = { id: 'J9', kind: 'submit', submission: 'PAY-SUB-1', status: 'done', start_date: '2026-11-01', end_date: '2026-11-30' };
+    const submissions = [{ name: 'PAY-SUB-1', status: 'Completed' }];
+    const loads = [overview([person(1)], { job, submissions }), overview([person(1, 'ready')], { job, submissions })];
+    serve({ get_payroll_eligibility: () => (loads.length > 1 ? loads.shift() : loads[0]) });
+    mountWizard();
+    await user.click(await screen.findByTestId('confirm-period'));
+    await user.click(await generate());
+    await waitFor(() => expect(screen.getByTestId('review-counts')).toHaveTextContent('Ready for submission1'));
+    expect(screen.queryByTestId('submission-result')).toBeNull();
   });
 });
 

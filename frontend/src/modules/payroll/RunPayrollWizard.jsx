@@ -102,7 +102,7 @@ export function RunPayrollWizard({
           setJob(last);
           setStep(2);
         } else if (openReview) {
-          const done = last?.kind === 'submit' && loaded.submissions.find((s) => s.name === last.submission && s.status === 'Completed');
+          const done = last?.kind === 'submit' && last.id === openReview && loaded.submissions.find((s) => s.name === last.submission && s.status === 'Completed');
           setResult(done ? done.name : '');
           setStep(done ? 4 : 3);
         } else if (last?.status === 'failed' && loaded.pending.length > 0) {
@@ -130,7 +130,7 @@ export function RunPayrollWizard({
           setProgress(data.job);
         } else {
           // A failed submission is explained on the review, a failed preparation on step 1.
-          openNext.current = data?.job?.id === job.id && (data.job.status === 'done' || (data.job.kind === 'submit' && data.job.status === 'failed'));
+          openNext.current = data?.job?.id === job.id && (data.job.status === 'done' || (data.job.kind === 'submit' && data.job.status === 'failed')) && job.id;
           if (openNext.current) onRefresh?.();
           setReloads((n) => n + 1); // after a failure step 1 shows the reason
           return;
@@ -310,28 +310,27 @@ export function RunPayrollWizard({
     },
   };
 
-  const oldRuns = payroll?.old_drafts || [];
-  const discardOldDrafts = async () => {
-    const slips = payroll.runs.filter((r) => oldRuns.includes(r.name)).reduce((n, r) => n + r.total_processed, 0);
+  const old = payroll?.old_payroll;
+  const discardOldPayroll = async () => {
     const ok = await confirmAction({
-      title: 'Discard Old Drafts',
-      message: `${slips} draft salary slip${slips === 1 ? '' : 's'} of ${oldRuns.join(' and ')} (${company}, ${periodLabel}) will be cancelled. They stay as cancelled records but cannot be used again. Nothing was paid or booked for them.`,
-      confirmLabel: 'Discard Old Drafts',
+      title: 'Discard Old Payroll',
+      message: `${old.slips.length} salary slip${old.slips.length === 1 ? '' : 's'} made outside HR Operations (${company}, ${periodLabel}) will be cancelled${old.submitted ? `, ${old.submitted} of them submitted. Loan repayments booked with them are cancelled too, so the employees owe these amounts again` : ''}. They have no salary accounting entry and stay as cancelled records.`,
+      confirmLabel: 'Discard Old Payroll',
     });
     if (!ok) return;
     try {
-      addToast((await change(() => payrollApi.discardOldDrafts(company, startDate, endDate, eligibility.snapshot))).message, 'success');
+      addToast((await change(() => payrollApi.discardOldPayroll(company, startDate, endDate, eligibility.snapshot))).message, 'success');
       setStep(1);
     } catch (err) {
       addToast(err.message, 'error');
     }
   };
-  const blockedNotice = (blockedBy || oldRuns.length > 0) && !eligibility.loading && (
+  const blockedNotice = (blockedBy || old) && !eligibility.loading && (
     <div data-testid="main-blocked" className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-      {oldRuns.length > 0
-        ? <p>Payroll {oldRuns.join(' and ')} of this period was not prepared in HR Operations. Its draft salary slips cannot be submitted here. Discard them, then generate new drafts.</p>
-        : <p>Payroll {blockedBy} of this period was not prepared in HR Operations and is not completed. No more salary slips can be prepared beside it. Complete or cancel that payroll in Desk first.</p>}
-      {oldRuns.length > 0 && actions.exclude && <Button variant="secondary" size="sm" className="shrink-0" onClick={discardOldDrafts} disabled={locked}>Discard Old Drafts</Button>}
+      {old
+        ? <p>{old.runs.length ? `Payroll ${old.runs.join(' and ')}` : `${old.slips.length} salary slip${old.slips.length === 1 ? '' : 's'}`} of this period {old.runs.length ? 'was not prepared in HR Operations' : 'made outside HR Operations'} and never reached accounting. Discard the old salary slips, then generate new drafts.</p>
+        : <p>Payroll {blockedBy} of this period was not prepared in HR Operations and is not completed. No more salary slips can be prepared beside it. Finance has to complete or cancel it in Desk first.</p>}
+      {old && actions.exclude && (!old.submitted || actions.submit) && <Button variant="secondary" size="sm" className="shrink-0" onClick={discardOldPayroll} disabled={locked}>Discard Old Payroll</Button>}
     </div>
   );
 

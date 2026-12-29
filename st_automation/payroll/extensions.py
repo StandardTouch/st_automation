@@ -69,6 +69,7 @@ class ScopedLoanRepayment(ScopedLoanDocument):
 	"""HRMS books the repayment as the user who submits the salary slip."""
 
 	_loan_field = "against_loan"
+	_loan_rights = (*ScopedLoanDocument._loan_rights, "cancel")  # with the slip, see corrections.discard_old_payroll
 
 
 class ClassifiedAfterPayroll(ScopedLoanDocument):

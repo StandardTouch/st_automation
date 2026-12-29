@@ -56,8 +56,8 @@ export const payrollApi = {
   excludeEmployees: (company, startDate, endDate, employees, reason, remarks, snapshot) =>
     callApi('st_automation.api.payroll.exclude_employees', { company, start_date: startDate, end_date: endDate, employees: JSON.stringify(employees), reason, remarks, snapshot }),
 
-  discardOldDrafts: (company, startDate, endDate, snapshot) =>
-    callApi('st_automation.api.payroll.discard_old_drafts', { company, start_date: startDate, end_date: endDate, snapshot }, 'POST'),
+  discardOldPayroll: (company, startDate, endDate, snapshot) =>
+    callApi('st_automation.api.payroll.discard_old_payroll', { company, start_date: startDate, end_date: endDate, snapshot }, 'POST'),
 
   reincludeEmployee: (company, startDate, endDate, employee, snapshot) =>
     callApi('st_automation.api.payroll.reinclude_employee', { company, start_date: startDate, end_date: endDate, employee, snapshot }),

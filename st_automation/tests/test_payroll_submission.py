@@ -743,6 +743,17 @@ class TestLoans(SubmissionCase):
 		frappe.db.commit()
 		self.assertEqual(len(listed()), 22)
 
+	def test_new_loan_respects_the_maximum_of_the_product(self):
+		who = fx.employee("Borrower")
+		frappe.db.commit()
+		product = frappe.db.get_value("Loan Product", {"company": COMPANY, "is_term_loan": 1})
+		limit = frappe.db.get_value("Loan Product", product, "maximum_loan_amount")
+		new = lambda amount: api.create_loan_and_disburse(who, amount, 10, loan_product=product, disburse=0)  # noqa: E731
+		self.assertIn("The maximum of Loan Product", new(limit + 1)["message"])
+		self.assertFalse(frappe.db.exists("Loan", {"applicant": who}))
+		answer = new(limit)
+		self.assertEqual(answer["status"], "success", answer["message"])
+
 	def test_two_months_in_a_row(self):
 		e, loan = self.borrower(first_due=fx.month(-2)[1])
 		last = self.period

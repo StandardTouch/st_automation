@@ -9,8 +9,8 @@ from contextlib import contextmanager
 import frappe
 from frappe.utils import now_datetime
 
-from st_automation.payroll import access, drafts, eligibility, exclusions, jobs, period, reconcile
-from st_automation.payroll.extensions import service
+from st_automation.payroll import access, drafts, eligibility, exclusions, jobs, period, preflight, reconcile
+from st_automation.payroll.extensions import loan_scope, service
 from st_automation.payroll.lock import payroll_lock
 
 
@@ -82,24 +82,48 @@ def exclude(company, start_date, end_date, employees, reason, remarks=None, snap
 	return names
 
 
-def discard_old_drafts(company, start_date, end_date, snapshot=None):
-	"""Clear the period of draft runs that were made outside this service and cannot be submitted here.
-	Nothing is deleted: slips and runs stay as cancelled records. Returns the number of slips."""
-	with _correcting("exclude", company, start_date, end_date, snapshot) as (_start, _end, state, _people):
-		runs = state["old_drafts"]
-		if not runs:
-			frappe.throw("This period has no old draft payroll that can be discarded.")
-		booked = frappe.db.get_value("Journal Entry Account", {"reference_type": "Payroll Entry", "reference_name": ["in", runs], "docstatus": 1}, ["reference_name", "parent"])
+def discard_old_payroll(company, start_date, end_date, snapshot=None):
+	"""Clear the period of runs and slips that were made outside this service and never reached accounting.
+
+	Nothing is deleted, everything stays as a cancelled record. Cancelling a submitted slip also cancels
+	its loan repayment through Lending, so the amount is owed again. All or nothing. Returns the slips."""
+	with _correcting("exclude", company, start_date, end_date, snapshot) as (_start, end, state, _people):
+		old = state["old_payroll"]
+		if not old:
+			frappe.throw("This period has no old payroll that can be discarded.")
+		if old["submitted"] and not access.can("submit"):
+			access.refuse("Only an HR Manager or System Manager can discard submitted salary slips.")
+		booked = old["runs"] and frappe.db.get_value(
+			"Journal Entry Account", {"reference_type": "Payroll Entry", "reference_name": ["in", old["runs"]], "docstatus": 1}, ["reference_name", "parent"])
 		if booked:
 			frappe.throw(f"Payroll {booked[0]} has the accounting entry {booked[1]} and cannot be discarded. Finance has to check it in Desk.")
-		slips = [r["salary_slip"] for r in state["rows"] if r["payroll_entry"] in runs]
-		for name in slips:
-			_discard(name)
-		for name in runs:
+		slips = [frappe.get_doc("Salary Slip", name, for_update=True) for name in old["slips"]]
+		repaid = {d.loan: d.loan_repayment_entry for s in slips if s.docstatus.is_submitted() for d in s.get("loans") or [] if d.loan_repayment_entry}
+		_check_repayments(repaid, end)
+		before = {d.loan for d in preflight.loan_differences(company, list(repaid))}
+		with loan_scope(repaid):
+			for slip in slips:
+				slip.flags.ignore_permissions = True  # access was decided for the whole company payroll
+				slip.cancel() if slip.docstatus.is_submitted() else slip.discard()
+		for name in old["runs"]:
 			entry = frappe.get_doc("Payroll Entry", name, for_update=True)
-			entry.flags.ignore_permissions = True  # access was decided for the whole company payroll
+			entry.flags.ignore_permissions = True
 			entry.discard() if entry.docstatus.is_draft() else entry.cancel()
-	return len(slips)
+		wrong = [name for name in repaid.values() if frappe.db.get_value("Loan Repayment", name, "docstatus") != 2]
+		wrong += [d.loan for d in preflight.loan_differences(company, list(repaid)) if d.loan not in before]
+		if wrong:
+			frappe.throw(f"Lending did not take back the repayment completely ({', '.join(wrong)}). Nothing was changed.")
+	return old["slips"]
+
+
+def _check_repayments(repaid, end):
+	"""Lending rebuilds later repayments in a separate job when an earlier one is cancelled."""
+	for loan, name in repaid.items():
+		access.require_loan("view_loans", loan)
+		date = frappe.db.get_value("Loan Repayment", name, "value_date")
+		later = frappe.db.get_value("Loan Repayment", {"against_loan": loan, "docstatus": 1, "name": ["!=", name], "value_date": [">=", date]})
+		if later:
+			frappe.throw(f"Loan {loan} has the later repayment {later}. Discard the later payroll first, or have the loan checked in Lending.")
 
 
 def _not_excludable(name, slip, employee):
