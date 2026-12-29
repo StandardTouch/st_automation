@@ -189,7 +189,7 @@ class TestRunPayrollEnforcesRulesServerSide(unittest.TestCase):
 			mock.patch.object(payroll, "jobs", mock.MagicMock(needed=mock.MagicMock(return_value=False))), \
 			mock.patch.object(drafts, "payroll_lock", mock.MagicMock()), mock.patch.object(drafts, "service", mock.MagicMock()), \
 			mock.patch.object(drafts, "checked_period", return_value=(START, END)), \
-			mock.patch.object(drafts.reconcile, "period_state", return_value={"rows": [], "runs": [], "main_entry": None, "main_completed": False}), \
+			mock.patch.object(drafts.reconcile, "period_state", return_value={"rows": [], "runs": [], "main_entry": None, "main_completed": False, "main_blocked": None}), \
 			mock.patch.object(drafts.eligibility, "evaluate", return_value=result), \
 			mock.patch.object(drafts, "calculate", side_effect=RuntimeError("reached payroll")) as calculate:
 			drafts.payroll_lock.return_value.__exit__.return_value = False

@@ -393,6 +393,25 @@ class TestReconciliation(PayrollCase):
 		self.assertEqual((r["created"], r["draft_count"], r["status"]), (0, 2, "drafts_generated"))
 		self.assertEqual({x["salary_slip"] for x in r["rows"]}, {s.name for s in slips})
 
+	def test_nothing_is_prepared_beside_a_payroll_made_elsewhere(self):
+		"""Such a supplementary draft could never be submitted."""
+		a, b = fx.employee("A"), fx.employee("B")
+		kept = self.generate()["payroll_entry"]
+		api.exclude_employees(COMPANY, *self.period, frappe.as_json([a]), "Payment on hold", snapshot=self.preview()["snapshot"])
+		entry, slips = self.legacy_entry([fx.employee("C")])
+		new = fx.employee("New")
+		self.assertEqual(self.preview()["payroll"]["main_blocked"], entry.name)
+		self.assertIn("Complete or cancel that payroll in Desk", self.generate(ok=False))
+		again = lambda: api.reinclude_employee(COMPANY, *self.period, a, self.preview()["snapshot"])  # noqa: E731
+		self.assertIn("Complete or cancel that payroll in Desk", again()["message"])
+		self.assertFalse(frappe.db.exists("Salary Slip", {"employee": ["in", [a, new]], "docstatus": 0}))
+
+		frappe.delete_doc("Salary Slip", slips[0].name)
+		frappe.db.commit()
+		self.assertIsNone(self.preview()["payroll"]["main_blocked"])
+		self.assertEqual(again()["status"], "success")
+		self.assertEqual({frappe.db.get_value("Salary Slip", {"employee": e, "docstatus": 0}, "payroll_entry") for e in (a, b)}, {kept})
+
 	def test_drafts_of_every_run_stay_visible(self):
 		fx.employee("A")
 		first = self.generate()["payroll_entry"]

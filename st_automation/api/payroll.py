@@ -943,6 +943,25 @@ def get_salary_structures(company=None):
 	return success_response(structures)
 
 
+def _repayment_schedules(loans):
+	"""{loan: instalments of its newest submitted schedule, each with is_paid}. Check access to the loans first."""
+	if not loans:
+		return {}
+	# Money that comes in early gets a demand of its own amount, so compare with the instalment.
+	paid = {(loan, getdate(date)): safe_float(amount) for loan, date, amount in frappe.db.sql(
+		"""select loan, demand_date, sum(demand_amount - outstanding_amount) from `tabLoan Demand`
+		where loan in %s and docstatus = 1 and demand_type = 'EMI' group by loan, demand_date""", (tuple(loans),))}
+	newest = {s.loan: s.name for s in frappe.get_all(
+		"Loan Repayment Schedule", filters={"loan": ["in", loans], "docstatus": 1}, fields=["name", "loan"], order_by="creation", limit_page_length=0)}
+	rows = {}
+	for row in frappe.get_all("Repayment Schedule", filters={"parent": ["in", list(newest.values()) or [""]]},
+			fields=["parent", "payment_date", "total_payment"], order_by="idx", limit_page_length=0):
+		rows.setdefault(row.pop("parent"), []).append(row)
+	return {loan: [
+		frappe._dict(row, is_paid=paid.get((loan, getdate(row.payment_date)), 0) >= safe_float(row.total_payment) - 0.05) for row in rows.get(name, [])
+	] for loan, name in newest.items()}
+
+
 @frappe.whitelist()
 def get_active_loans(company=None):
 	"""
@@ -966,7 +985,6 @@ def get_active_loans(company=None):
 			"monthly_repayment_amount", "status", "posting_date",
 			"disbursement_date", "repayment_periods", "repayment_start_date"
 		],
-		limit=20,
 	)
 
 	missing_names = {l.applicant for l in loans if l.applicant and not l.applicant_name}
@@ -981,25 +999,10 @@ def get_active_loans(company=None):
 			if not l.applicant_name:
 				l.applicant_name = name_by_employee.get(l.applicant)
 
-	# Fetch Next Repayment Date from schedules
-	loan_names = [l.name for l in loans]
-	if loan_names:
-		schedules = frappe.db.sql("""
-			SELECT s.loan, d.payment_date 
-			FROM `tabLoan Repayment Schedule` s
-			JOIN `tabRepayment Schedule` d ON d.parent = s.name
-			WHERE s.loan IN %s AND s.docstatus = 1 AND d.payment_date >= CURDATE()
-			ORDER BY d.payment_date ASC
-		""", (tuple(loan_names),), as_dict=True)
-		
-		# Take the earliest upcoming date for each loan
-		next_dates = {}
-		for row in schedules:
-			if row.loan not in next_dates:
-				next_dates[row.loan] = row.payment_date
-				
-		for l in loans:
-			l.next_repayment_date = next_dates.get(l.name)
+	# The oldest unpaid instalment, also when it is overdue.
+	schedules = _repayment_schedules([l.name for l in loans if l.status != "Closed"])
+	for l in loans:
+		l.next_repayment_date = next((row.payment_date for row in schedules.get(l.name, []) if not row.is_paid), None)
 
 	return success_response(loans)
 
@@ -1011,11 +1014,6 @@ def get_loan_details(loan_name):
 	try:
 		from lending.loan_management.doctype.loan_repayment.loan_repayment import get_pending_principal_amount
 
-		# Money that comes in early gets a demand of its own amount, so compare with the instalment.
-		paid = {str(getdate(date)): safe_float(amount) for date, amount in frappe.db.sql(
-			"""select demand_date, sum(demand_amount - outstanding_amount) from `tabLoan Demand`
-			where loan = %s and docstatus = 1 and demand_type = 'EMI' group by demand_date""", loan.name)}
-		schedule = frappe.db.get_value("Loan Repayment Schedule", {"loan": loan.name, "docstatus": 1}, order_by="creation desc")
 		return success_response({
 			**{f: loan.get(f) for f in (
 				"name", "applicant", "status", "loan_amount", "monthly_repayment_amount", "total_amount_paid",
@@ -1023,9 +1021,7 @@ def get_loan_details(loan_name):
 			)},
 			"applicant_name": loan.applicant_name or frappe.db.get_value("Employee", loan.applicant, "employee_name"),
 			"outstanding_principal": get_pending_principal_amount(loan) if loan.docstatus == 1 else None,
-			"repayment_schedule": [{**row, "is_paid": paid.get(str(row.payment_date), 0) >= safe_float(row.total_payment) - 0.05} for row in frappe.get_all(
-				"Repayment Schedule", filters={"parent": schedule}, fields=["payment_date", "total_payment"], order_by="idx",
-			)] if schedule else [],
+			"repayment_schedule": _repayment_schedules([loan.name]).get(loan.name, []),
 		})
 	except Exception as e:
 		return error_response("Error fetching loan details", e)

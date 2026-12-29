@@ -724,6 +724,25 @@ class TestLoans(SubmissionCase):
 		self.submit(self.generate()["payroll_entry"])
 		self.assertEqual(seen(), (44000, [True] + [False] * 9))
 
+	def test_loan_list_shows_every_loan_and_the_oldest_unpaid_instalment(self):
+		_e, loan = self.borrower(first_due=fx.month(-2)[1])
+		dates = [getdate(r["payment_date"]) for r in api.get_loan_details(loan)["data"]["repayment_schedule"]]
+		listed = lambda: {l["name"]: l["next_repayment_date"] for l in api.get_active_loans(COMPANY)["data"]}  # noqa: E731
+		self.assertLess(dates[0], getdate())
+		self.assertEqual(getdate(listed()[loan]), dates[0])  # overdue
+		self.period = fx.month(-2)
+		self.submit(self.generate()["payroll_entry"])
+		self.assertEqual(getdate(listed()[loan]), dates[1])
+
+		template = frappe.get_doc("Loan", loan)
+		for _i in range(21):
+			copy = frappe.copy_doc(template)
+			copy.update({"status": "Sanctioned"})
+			copy.insert()
+			copy.submit()
+		frappe.db.commit()
+		self.assertEqual(len(listed()), 22)
+
 	def test_two_months_in_a_row(self):
 		e, loan = self.borrower(first_due=fx.month(-2)[1])
 		last = self.period

@@ -52,9 +52,12 @@ def period_state(company, start_date, end_date):
 	# A run prepared for everybody. Later runs beside it are supplementary.
 	mains = [r for r in runs if r["run_type"] != "Supplementary" and r["total_processed"]]
 	have_slip = {r["employee"] for r in live}
+	open_mains = [r for r in mains if r["status"] not in ("payroll_completed", "payment_completed")]
 	return {
 		"main_entry": mains[0]["name"] if mains else None,
-		"main_completed": bool(mains) and all(r["status"] in ("payroll_completed", "payment_completed") for r in mains),
+		"main_completed": bool(mains) and not open_mains,
+		# Not prepared here, so it cannot be submitted here, and a supplementary payroll has to wait for it.
+		"main_blocked": next((r["name"] for r in open_mains if not r["managed"]), None),
 		"failed": {f["employee"]: f for r in runs for f in r.pop("failed") if f["employee"] not in have_slip},
 		"company": company,
 		"start_date": str(period["start"]),

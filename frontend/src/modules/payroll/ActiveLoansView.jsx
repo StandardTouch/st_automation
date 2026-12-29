@@ -28,25 +28,22 @@ export function ActiveLoansView({ onLaunchLoanWizard, company, loans = [], isLoa
           </p>
         </div>
 
-        {!readOnly && <div className="flex gap-2">
-          <Button
+        <div className="flex flex-wrap items-center gap-2">
+          {!readOnly && <Button
             variant="secondary"
-            size="sm"
             icon={Building2}
             onClick={() => setIsAssignStructureOpen(true)}
           >
             Assign Structure
-          </Button>
-        </div>}
-        {canCreate && <div>
-          <Button
+          </Button>}
+          {canCreate && <Button
             variant="primary"
             icon={Plus}
             onClick={onLaunchLoanWizard}
           >
             New Loan Application
-          </Button>
-        </div>}
+          </Button>}
+        </div>
       </div>
 
       {isLoading ? (
@@ -102,7 +99,7 @@ export function ActiveLoansView({ onLaunchLoanWizard, company, loans = [], isLoa
                   <td className="px-4 py-3 text-brand-grey">{loan.repayment_periods} months</td>
                   <td className="px-4 py-3 text-brand-grey">{formatDate(loan.repayment_start_date)}</td>
                   <td className="px-4 py-3 text-brand-grey">
-                    {loan.next_repayment_date ? formatDate(loan.next_repayment_date) : (loan.status === 'Disbursed' ? '-' : 'Pending')}
+                    {loan.next_repayment_date ? formatDate(loan.next_repayment_date) : (loan.status === 'Sanctioned' ? 'Pending' : '-')}
                   </td>
                   <td className="px-4 py-3">
                     <Badge variant={LOAN_STATUS_VARIANT[loan.status] || 'default'}>{loan.status}</Badge>

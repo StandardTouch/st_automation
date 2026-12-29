@@ -173,6 +173,8 @@ def _calculated(values, employee):
 def _prepare(company, start, end, state, employee, snapshot, entry=None, replaces=None):
 	"""Calculate one slip, then store it in the given run or in a new one. Calculating rolls back, so
 	nothing may be written before it, and the review is checked again after it."""
+	if not replaces:
+		drafts.refuse_beside_open_payroll(state)
 	if entry:
 		result = drafts.calculate_in(entry, employee, replaces)
 	else:
