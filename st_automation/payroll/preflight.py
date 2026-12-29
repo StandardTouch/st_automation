@@ -7,7 +7,7 @@ import hashlib
 import json
 
 import frappe
-from frappe.utils import cint, flt, formatdate, getdate, nowdate, strip_html
+from frappe.utils import cint, flt, formatdate, strip_html
 
 from st_automation.payroll import access, drafts, eligibility, jobs, period, reconcile, review
 from st_automation.payroll.extensions import service
@@ -112,7 +112,7 @@ def problems(entry, slips, state, people):
 	except frappe.ValidationError as e:
 		frappe.clear_messages()
 		add("period", strip_html(str(e)), "Payroll Entry", entry.name)
-	if getdate(entry.start_date) > getdate(nowdate()):
+	if not period.has_started(entry.start_date):
 		add("future", f"This period has not started. Official submission opens on {formatdate(entry.start_date)}.")
 	if not any(s.docstatus == 0 for s in slips):
 		add("no_drafts", "There are no draft salary slips to submit.")
@@ -415,7 +415,7 @@ def require(name):
 def availability(state, reviewed):
 	"""For each run with drafts: may it be submitted, and if not why. Quick, for every page load. The
 	complete check is `confirmation`."""
-	started = getdate(state["start_date"]) <= getdate(nowdate())
+	started = period.has_started(state["start_date"])
 	out = []
 	for run in sorted(state["runs"], key=lambda r: r["run_type"] == "Supplementary"):
 		rows = [r for r in reviewed["rows"] if r["payroll_entry"] == run["name"]]

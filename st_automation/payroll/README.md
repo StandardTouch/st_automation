@@ -176,3 +176,10 @@ waiting run can be cancelled.
 Also `test_payroll_access`, `test_payroll_loans`, `test_payroll_lending`, `test_payroll_review`,
 `test_payroll_exclusions`, `test_payroll_supplementary` and `test_payroll_submission`. They delete payroll data of two
 test companies and run only when the site configuration has `"st_payroll_disposable_site": 1`.
+
+## Test mode
+
+`st_payroll_test_mode: 1` in the site config lets every past and future month be prepared and submitted.
+Without it, submission opens on the first day of the month, and drafts can be made up to next month. The
+payroll page shows a warning while it is on. Submissions post real accounting entries, so never set it on
+a site that pays real salaries.

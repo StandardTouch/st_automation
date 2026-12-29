@@ -8,9 +8,10 @@ import hashlib
 import json
 
 import frappe
-from frappe.utils import flt, getdate, nowdate
+from frappe.utils import flt, getdate
 
 from st_automation.payroll.lock import is_locked
+from st_automation.payroll.period import has_started
 
 LABELS = {
 	"ready": "Ready to process",
@@ -42,7 +43,7 @@ def period_state(company, start_date, end_date):
 		statuses.add("requires_attention")
 	attempts = _attempts(company, period)
 	for r in runs:
-		r["status_label"] = _label(r, attempts.get(r["name"]), period["start"] <= getdate(nowdate()))
+		r["status_label"] = _label(r, attempts.get(r["name"]), has_started(period["start"]))
 	if is_locked(company):
 		status = "processing"
 		label = "Submission in progress" if "Processing" in attempts.values() else LABELS[status]
@@ -58,6 +59,9 @@ def period_state(company, start_date, end_date):
 		"main_completed": bool(mains) and not open_mains,
 		# Not prepared here, so it cannot be submitted here, and a supplementary payroll has to wait for it.
 		"main_blocked": next((r["name"] for r in open_mains if not r["managed"]), None),
+		# Runs made elsewhere that hold nothing but drafts of this month: `corrections.discard_old_drafts`.
+		"old_drafts": [r["name"] for r in runs if not r["managed"] and r["status"] == "drafts_generated"
+			and getdate(r["start_date"]) >= period["start"] and getdate(r["end_date"]) <= period["end"]],
 		"failed": {f["employee"]: f for r in runs for f in r.pop("failed") if f["employee"] not in have_slip},
 		"company": company,
 		"start_date": str(period["start"]),

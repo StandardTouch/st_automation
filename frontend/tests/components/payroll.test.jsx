@@ -282,6 +282,28 @@ describe('Payroll review', () => {
     expect(screen.queryByTestId('confirm-period')).toBeNull();
   });
 
+  it('warns while test mode opens every month', async () => {
+    callApi.mockResolvedValue({ ...overview([person(1)]), data: { ...overview([person(1)]).data, test_mode: true } });
+    mountWizard();
+    expect(await screen.findByTestId('test-mode')).toHaveTextContent('Switch it off before real salaries');
+  });
+
+  it('discards old drafts only after confirmation', async () => {
+    const user = userEvent.setup();
+    const old = { main_blocked: 'PE-OLD', old_drafts: ['PE-OLD'], runs: [{ name: 'PE-OLD', run_type: 'Legacy', total_processed: 1 }] };
+    callApi.mockResolvedValue(overview([person(1, 'ready')], { payroll: old }));
+    mountWizard();
+    const calls = () => callApi.mock.calls.filter(([m]) => /discard_old_drafts/.test(m)).length;
+    await user.click(await screen.findByRole('button', { name: 'Discard Old Drafts' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('1 draft salary slip of PE-OLD');
+    expect(calls()).toBe(0);
+    callApi.mockResolvedValue(overview([person(1)]));
+    await user.click(within(dialog).getByRole('button', { name: 'Discard Old Drafts' }));
+    await waitFor(() => expect(calls()).toBe(1));
+    await waitFor(() => expect(screen.queryByTestId('main-blocked')).toBeNull());
+  });
+
   it('allows no change of a period that is submitted, except new drafts', async () => {
     const user = userEvent.setup();
     await openReview(user, overview([person(1, 'submitted'), person(2, 'excluded')], { payroll: { main_completed: true, main_entry: 'PE-1' } }));

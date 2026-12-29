@@ -82,6 +82,26 @@ def exclude(company, start_date, end_date, employees, reason, remarks=None, snap
 	return names
 
 
+def discard_old_drafts(company, start_date, end_date, snapshot=None):
+	"""Clear the period of draft runs that were made outside this service and cannot be submitted here.
+	Nothing is deleted: slips and runs stay as cancelled records. Returns the number of slips."""
+	with _correcting("exclude", company, start_date, end_date, snapshot) as (_start, _end, state, _people):
+		runs = state["old_drafts"]
+		if not runs:
+			frappe.throw("This period has no old draft payroll that can be discarded.")
+		booked = frappe.db.get_value("Journal Entry Account", {"reference_type": "Payroll Entry", "reference_name": ["in", runs], "docstatus": 1}, ["reference_name", "parent"])
+		if booked:
+			frappe.throw(f"Payroll {booked[0]} has the accounting entry {booked[1]} and cannot be discarded. Finance has to check it in Desk.")
+		slips = [r["salary_slip"] for r in state["rows"] if r["payroll_entry"] in runs]
+		for name in slips:
+			_discard(name)
+		for name in runs:
+			entry = frappe.get_doc("Payroll Entry", name, for_update=True)
+			entry.flags.ignore_permissions = True  # access was decided for the whole company payroll
+			entry.discard() if entry.docstatus.is_draft() else entry.cancel()
+	return len(slips)
+
+
 def _not_excludable(name, slip, employee):
 	if slip:
 		if slip["status"] != "Draft":
