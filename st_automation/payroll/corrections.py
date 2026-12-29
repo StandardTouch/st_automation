@@ -105,6 +105,9 @@ def discard_old_payroll(company, start_date, end_date, snapshot=None):
 			for slip in slips:
 				slip.flags.ignore_permissions = True  # access was decided for the whole company payroll
 				slip.cancel() if slip.docstatus.is_submitted() else slip.discard()
+		# A supplementary payroll that names a discarded run as its original would block the cancellation.
+		for name in frappe.get_all("Payroll Entry", filters={"st_original_entry": ["in", old["runs"]], "docstatus": ["<", 2]}, pluck="name") if old["runs"] else ():
+			frappe.get_doc("Payroll Entry", name, for_update=True).db_set("st_original_entry", None)
 		for name in old["runs"]:
 			entry = frappe.get_doc("Payroll Entry", name, for_update=True)
 			entry.flags.ignore_permissions = True
