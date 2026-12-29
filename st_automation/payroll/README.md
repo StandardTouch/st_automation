@@ -142,6 +142,11 @@ credit without, assigns the part of this loan and leaves the account balance unc
 or suggests amounts for such entries by itself. With `loan_gl_consolidation`, Lending books interest later
 and in total, so open interest cannot be proved and the loan is stopped.
 
+Lending always dates the ledger entries of a repayment and a disbursement on the day they are submitted. The
+value date, the last day of the payroll period, decides the interest only. A November payroll that is submitted
+in December therefore leaves the loan repayments open in Payroll Payable at the end of November and clears them
+in December. Submit before the books of the month are closed.
+
 ## Payslip emails
 
 The email of a slip and the note that it exists (`email_queue`) are saved in one transaction while the row is

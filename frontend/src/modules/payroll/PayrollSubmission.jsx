@@ -139,7 +139,7 @@ export function SubmitDialog({ run, periodLabel, onSubmit, onRecalculate, onRevi
             <h4 className="font-bold text-brand-black dark:text-slate-50">Accounting preview</h4>
             <Ledger caption="Salary accrual" lines={c.accounting.accrual} format={format} />
             {c.accounting.loans.length > 0 && <Ledger caption="Loan repayments" lines={c.accounting.loans} format={format} />}
-            {c.accounting.loans.length > 0 && <p>Lending also books interest and instalments of these loans that fall due by the period end and are not posted yet. The result lists them.</p>}
+            {c.accounting.loans.length > 0 && <p>Lending also books interest and instalments of these loans that fall due by the period end and are not posted yet. The result lists them. Lending dates repayments in the ledger on the day of submission, the salary accrual has the posting date. If they are in different months, Payroll Payable shows the loan repayments as open at the end of the first one.</p>}
           </section>
         )}
         {c && (
