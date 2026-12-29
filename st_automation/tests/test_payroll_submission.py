@@ -342,6 +342,18 @@ class TestSubmission(SubmissionCase):
 		with service(), self.assertRaises(frappe.UniqueValidationError):
 			frappe.get_doc({"doctype": "Payroll Submission", "company": COMPANY, "payroll_entry": entry, "status": "Queued"}).insert()
 
+	def test_undone_documents_send_nothing(self):
+		"""Webhooks and browser updates of a calculation are dropped, those of the real document are kept."""
+		frappe.local._webhook_queue = ["real"]
+		try:
+			for nested in (True, False):
+				with drafts.undone(nested):
+					self.assertFalse(getattr(frappe.local, "_webhook_queue", None))
+					frappe.local._webhook_queue = ["phantom"]
+				self.assertEqual(frappe.local._webhook_queue, ["real"])
+		finally:
+			del frappe.local._webhook_queue
+
 	def test_native_actions_stay_closed(self):
 		fx.employee("A")
 		entry = self.generate()["payroll_entry"]
@@ -527,6 +539,7 @@ class TestCalculation(SubmissionCase):
 		frappe.db.commit()
 		self.addCleanup(lambda: (frappe.db.delete("Salary Withholding Cycle", {"parent": hold.name}), frappe.db.delete("Salary Withholding", {"name": hold.name}), frappe.db.commit()))
 		entry = self.generate()["payroll_entry"]
+		self.assertEqual({e["employee"]: e["withheld"] for e in self.seen(entry, True)["employees"]}, {a: True, b: False})
 		slips = self.booked(entry)
 		self.assertEqual((slips[a].status, slips[b].status), ("Withheld", "Submitted"))
 		self.assertAlmostEqual(self.pay(entry).total_debit, slips[b].net_pay, 0)
@@ -641,6 +654,64 @@ class TestLoans(SubmissionCase):
 				frappe.db.rollback()
 		self.assertFalse(frappe.db.exists("DocShare", {"share_doctype": "Loan"}))
 
+	def test_client_cannot_reset_the_overdue_state(self):
+		"""The right to update a repaid loan belongs to the job of Lending, not to requests of the user."""
+		e, loan = self.borrower()
+		entry = self.generate()["payroll_entry"]
+		with as_user("hr"):
+			self.submit(entry)
+			process = lambda **more: frappe.get_doc({"doctype": "Process Loan Classification", "loan": loan, "posting_date": self.period[1], **more})  # noqa: E731
+			self.assertTrue(process()._in_loan_scope("submit"))
+			for more in ({"force_update_dpd_in_loan": 1}, {"is_backdated": 1}):
+				self.assertRaises(frappe.PermissionError, process(**more).insert)
+			frappe.local.request = frappe._dict(method="POST")
+			try:
+				self.assertRaises(frappe.PermissionError, process().insert)
+			finally:
+				del frappe.local.request
+
+	def test_changed_accounts_need_a_new_confirmation(self):
+		self.borrower(posted=False)  # nothing is booked to the old account yet
+		entry = self.generate()["payroll_entry"]
+		snapshot = self.seen(entry, True)["snapshot"]
+		old = frappe.db.get_value("Loan Product", fx.PRODUCT, "penalty_receivable_account")
+		self.addCleanup(lambda: (frappe.db.set_value("Loan Product", fx.PRODUCT, "penalty_receivable_account", old), frappe.db.commit(), frappe.clear_cache()))
+		frappe.db.set_value("Loan Product", fx.PRODUCT, "penalty_receivable_account", frappe.db.get_value("Loan Product", fx.PRODUCT, "additional_interest_receivable"))
+		frappe.db.commit()
+		self.assertIn("changed since you reviewed", self.submit(entry, ok=False, snapshot=snapshot))
+
+	def test_missing_penalty_account(self):
+		self.borrower(first_due=fx.month(-2)[1])
+		entry = self.generate()["payroll_entry"]
+		both = self.seen(entry, True)["accounting"]["loans"]
+		self.assertTrue([x for x in both if "penalty_receivable" in x["account"] and "additional_interest_receivable" in x["account"]], both)
+		old = frappe.db.get_value("Loan Product", fx.PRODUCT, "additional_interest_receivable")
+		self.addCleanup(lambda: (frappe.db.set_value("Loan Product", fx.PRODUCT, "additional_interest_receivable", old), frappe.db.commit(), frappe.clear_cache()))
+		frappe.db.set_value("Loan Product", fx.PRODUCT, "additional_interest_receivable", None)
+		frappe.db.commit()
+		self.assertIn("The additional interest receivable account", " ".join(b["message"] for b in self.seen(entry, False)["blockers"]))
+
+	def test_loans_are_locked_before_the_first_read(self):
+		self.borrower()
+		entry = self.generate()["payroll_entry"]
+		cls, seen, read = type(frappe.local.db), [], self.seen(entry, True)["snapshot"]
+		sql, rollback = cls.sql, cls.rollback
+
+		def logged(db, query, *args, **kwargs):
+			seen.append(" ".join(str(query).lower().split()))
+			return sql(db, query, *args, **kwargs)
+
+		def undo(db, *args, **kwargs):
+			seen.append("rollback")
+			return rollback(db, *args, **kwargs)
+
+		with mock.patch.object(cls, "sql", logged), mock.patch.object(cls, "rollback", undo):
+			self.submit(entry, snapshot=read)
+		slips = next(i for i, q in enumerate(seen) if q.startswith("select name from `tabsalary slip`") and q.endswith("for update"))
+		lock = [i for i, q in enumerate(seen) if i > slips and "from `tabloan`" in q and q.endswith("for update")][1]
+		start = max(i for i, q in enumerate(seen[:slips]) if q == "rollback")
+		self.assertEqual([q for q in seen[start + 1:lock] if q.startswith("select") and not q.endswith("for update")], [])
+
 	def test_two_months_in_a_row(self):
 		e, loan = self.borrower(first_due=fx.month(-2)[1])
 		last = self.period
@@ -693,12 +764,92 @@ class TestLoans(SubmissionCase):
 		self.assertEqual([s.employee for s in self.slips(entry)], [plain])
 		self.assertEqual(frappe.db.get_value("Company", COMPANY, "enable_loan_accounting"), 0)
 
-	def test_loan_without_ledger_balance(self):
-		e, loan = self.borrower()
-		entry = self.generate()["payroll_entry"]
-		frappe.db.delete("GL Entry", {"voucher_type": "Loan Disbursement", "company": COMPANY})
+	def accounting(self, on):
+		frappe.db.set_value("Company", COMPANY, "enable_loan_accounting", on)
 		frappe.db.commit()
-		self.assertEqual(self.codes(entry), {"loan_balance"})
+		frappe.clear_cache()
+
+	def unbooked(self, title, amount, rate=0, **loan):
+		"""A loan that was paid out while loan accounting was off."""
+		self.addCleanup(self.accounting, 1)
+		self.accounting(0)
+		e = fx.employee(title)
+		if not rate:
+			frappe.db.set_value("Loan Product", fx.PRODUCT, "rate_of_interest", 0)
+			frappe.clear_cache()
+		try:
+			name = fx.loan(e, amount, rate=rate, first_due=self.period[1], posted=False, **loan)
+		finally:
+			frappe.db.set_value("Loan Product", fx.PRODUCT, "rate_of_interest", 12)
+			self.accounting(1)
+		# Lending leaves the cost center of an interest-free loan empty, and then cannot book its penalties.
+		frappe.db.set_value("Loan", name, "cost_center", frappe.db.get_value("Company", COMPANY, "cost_center"))
+		frappe.db.commit()
+		return e, name
+
+	def journal(self, *lines):
+		doc = frappe.get_doc({"doctype": "Journal Entry", "company": COMPANY, "posting_date": self.period[0], "voucher_type": "Opening Entry", "accounts": [
+			{"account": a, "debit_in_account_currency": max(v, 0), "credit_in_account_currency": max(-v, 0), "is_advance": "No",
+				**({"reference_type": "Loan", "reference_name": ref} if ref else {})} for a, v, ref in lines]}).insert()
+		doc.submit()
+		frappe.db.commit()
+
+	def test_the_loan_of_another_employee_proves_nothing(self):
+		"""A owes 100,000 in the ledger. B owes 50,000 that was never booked, in the same account."""
+		a, booked = self.borrower("A", amount=100000)
+		b, unbooked = self.unbooked("B", 50000, periods=10)
+		entry = self.generate()["payroll_entry"]
+		account = frappe.db.get_value("Loan", unbooked, "loan_account")
+		self.assertEqual((account, gl(account)), (frappe.db.get_value("Loan", booked, "loan_account"), 100000))
+		self.assertEqual(frappe.db.get_value("Salary Slip", {"employee": b, "docstatus": 0}, "total_loan_repayment"), 5000)
+		found = self.seen(entry, False)["blockers"]
+		self.assertEqual([(x["code"], x["document_name"], x["employee"]) for x in found], [("loan_ledger", unbooked, b)])
+		self.assertIn("50,000.00 of principal outstanding", found[0]["message"])
+		before = facts()
+		self.assertIn("Finance has to review", self.submit(entry, ok=False))
+		self.assertEqual(facts(), before)
+		self.exclude(b)
+		self.submit(entry)
+		self.check(entry)
+		# Finance approves an opening balance for this loan: a native Journal Entry, no disbursement needed.
+		self.journal((account, 50000, unbooked), (fx.account(COMPANY, fx.ABBR, "STPT Opening", "Current Liabilities", "Liability"), -50000, None))
+		extra = self.generate(employees=json.dumps([b]))["payroll_entry"]
+		self.submit(extra)
+		self.assertEqual((gl(account, against_voucher=unbooked), self.slips(extra)[0].net_pay), (45000, 44500))
+
+	def test_opening_balance_that_names_no_loan(self):
+		b, loan = self.unbooked("B", 50000, periods=10)
+		account = frappe.db.get_value("Loan", loan, "loan_account")
+		self.journal((account, 80000, None), (fx.account(COMPANY, fx.ABBR, "STPT Opening", "Current Liabilities", "Liability"), -80000, None))
+		entry = self.generate()["payroll_entry"]
+		found, = self.seen(entry, False)["blockers"]
+		self.assertIn("80,000.00 that names no loan", found["message"])
+		self.journal((account, 50000, loan), (account, -50000, None))  # Finance says which part belongs to this loan
+		self.assertEqual(gl(account), 80000)
+		self.submit(entry)
+		self.assertEqual((gl(account), gl(account, against_voucher=loan)), (75000, 45000))
+
+	def test_repaid_while_accounting_was_off(self):
+		"""The ledger still shows money that was already paid back."""
+		e, loan = self.borrower()
+		self.addCleanup(self.accounting, 1)
+		self.accounting(0)
+		self.repay(loan, 1000)
+		self.accounting(1)
+		self.assertEqual({x["code"] for x in self.seen(self.generate()["payroll_entry"])["blockers"]}, {"loan_ledger"})
+
+	def test_final_check_compares_every_loan_with_the_ledger(self):
+		self.borrower()
+		entry = self.generate()["payroll_entry"]
+		snapshot, before, original = self.seen(entry, True)["snapshot"], facts(), submission._accrue
+
+		def moved(name, slips):
+			frappe.db.sql("update `tabGL Entry` set against_voucher = null where voucher_type = 'Loan Disbursement' and company = %s", COMPANY)
+			return original(name, slips)
+
+		with mock.patch.object(submission, "_accrue", moved):
+			self.assertIn("but Lending shows", self.submit(entry, ok=False, snapshot=snapshot))
+		self.assertEqual(facts(), before)
 
 	def test_later_repayment_blocks(self):
 		e, loan = self.borrower()
@@ -789,6 +940,40 @@ class TestAccounting(SubmissionCase):
 		spent = {c: sum(g.debit for g in frappe.get_all("GL Entry", {"voucher_no": journal, "cost_center": c}, "debit")) for c in (second, frappe.db.get_value("Company", COMPANY, "cost_center"))}
 		self.assertEqual(spent[second], 20000)
 		self.assertEqual(sum(spent.values()), 50000)
+
+	def test_salary_split_over_cost_centers(self):
+		"""HRMS rounds each account and cost center. Many small differences are not an unexplained amount."""
+		parent = frappe.db.get_value("Cost Center", {"company": COMPANY, "is_group": 1})
+		centers = [frappe.db.get_value("Company", COMPANY, "cost_center"), *(fx._once("Cost Center", {"cost_center_name": n, "company": COMPANY}, cost_center_name=n, company=COMPANY, parent_cost_center=parent) for n in ("STPT Two", "STPT Three"))]
+		for i in range(7):
+			e = fx.employee(f"E{i}", 10000 + i * 1111.11 + 0.07)
+			a = frappe.get_doc("Salary Structure Assignment", {"employee": e, "docstatus": 1})
+			for c, share in zip(centers, (33, 33, 34)):
+				a.append("payroll_cost_centers", {"cost_center": c, "percentage": share}).db_insert()
+		frappe.db.commit()
+		accounts = {}
+		for component in ("STPT Basic", "STPT PF"):  # one line for each account and cost center
+			row = frappe.db.get_value("Salary Component Account", {"parent": component, "company": COMPANY}, ["name", "account"], as_dict=True)
+			accounts[row.name] = row.account
+		pf = list(accounts)[1]
+		frappe.db.set_value("Salary Component Account", pf, "account", fx.account(COMPANY, fx.ABBR, "STPT PF Payable", "Current Liabilities", "Liability"))
+		frappe.db.commit()
+		self.addCleanup(lambda: (frappe.db.set_value("Salary Component Account", pf, "account", accounts[pf]), frappe.db.commit()))
+		entry = self.generate()["payroll_entry"]
+		self.submit(entry)
+		journal = self.slips(entry)[0].journal_entry
+		self.assertEqual(frappe.db.count("Journal Entry Account", {"parent": journal}), 7)
+		# The worst case that rounding can cause is accepted, one more cent for each line is not.
+		data, slips = preflight.load(entry)
+		for cents, accepted in ((0.03, True), (0.1, False)):
+			line = frappe.db.get_value("Journal Entry Account", {"parent": journal, "account": self.payable}, ["name", "credit"], as_dict=True)
+			frappe.db.set_value("Journal Entry Account", line.name, "credit", line.credit + cents)
+			with self.subTest(cents=cents):
+				if accepted:
+					submission.verification._payable(data, slips, {journal}, [])
+				else:
+					self.assertRaises(frappe.ValidationError, submission.verification._payable, data, slips, {journal}, [])
+			frappe.db.rollback()
 
 	def employer_structure(self):
 		expense = frappe.db.get_value("Salary Component Account", {"parent": "STPT Basic", "company": COMPANY}, "account")
@@ -1003,6 +1188,79 @@ class TestPayslips(SubmissionCase):
 		self.assertEqual({k: v for k, v in facts().items() if k != "Email Queue"}, before)
 		self.assertEqual(api.retry_payslip_emails(record)["status"], "error")
 
+	def seen_mail(self, record):
+		frappe.db.commit()
+		return api.get_payroll_submission(record)["data"]["payslips"]
+
+	def test_late_worker_is_not_a_failure(self):
+		record = self.submit(self.entry)
+		with mock.patch.object(payslips, "is_job_enqueued", return_value=True):  # however long it waits
+			frappe.db.set_value("Payroll Submission", record, "completed_on", add_days(frappe.utils.now_datetime(), -3))
+			seen = self.seen_mail(record)
+			self.assertEqual((seen["waiting"], seen["failed"], seen["lost"], seen["can_retry"]), (1, 0, False, False))
+			self.assertEqual(api.retry_payslip_emails(record)["status"], "error")
+		with mock.patch.object(payslips, "is_job_enqueued", return_value=False):
+			self.assertTrue(self.seen_mail(record)["can_retry"])
+			self.assertEqual(api.retry_payslip_emails(record)["status"], "success")
+		for _ in range(3):  # the late job, the job of the retry, and one more
+			payslips.send(record)
+		self.assertEqual(len(self.mails()), 1)
+		self.assertEqual(api.retry_payslip_emails(record)["status"], "error")
+
+	def test_queue_that_cannot_be_reached_is_not_a_failure(self):
+		record = self.submit(self.entry)
+		with mock.patch.object(payslips, "is_job_enqueued", side_effect=payslips.RedisError):
+			self.assertFalse(self.seen_mail(record)["can_retry"])
+
+	def worker(self, record, before=""):
+		import subprocess
+		import sys
+
+		frappe.db.commit()
+		code = (f"import os, time, frappe; frappe.init({frappe.local.site!r}, sites_path={frappe.local.sites_path!r}); frappe.connect(); frappe.set_user('Administrator')\n"
+			f"from st_automation.payroll import payslips\n{before}\npayslips.send({record!r})")
+		return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+	def test_worker_killed_after_making_the_email(self):
+		record = self.submit(self.entry)
+		killed = self.worker(record, "made = payslips._mail\npayslips._mail = lambda slip: os._exit(9) if made(slip) else None")
+		killed.communicate(timeout=90)
+		self.assertEqual(killed.returncode, 9)
+		frappe.db.commit()
+		self.assertEqual(self.mails(), [])
+		with mock.patch.object(payslips, "is_job_enqueued", return_value=False):
+			self.assertEqual(api.retry_payslip_emails(record)["status"], "success")
+		payslips.send(record)
+		self.assertEqual(len(self.mails()), 1)
+
+	def test_workers_at_the_same_time(self):
+		record = self.submit(self.entry)
+		running = [self.worker(record, "made = payslips._mail\npayslips._mail = lambda slip: (time.sleep(1), made(slip))[1]") for _ in range(3)]
+		self.assertEqual([(w.communicate(timeout=90)[1][-300:], w.returncode)[1] for w in running], [0, 0, 0])
+		frappe.db.commit()
+		self.assertEqual(len(self.mails()), 1)
+
+	def test_uncertain_delivery_is_not_repeated(self):
+		record = self.submit(self.entry)
+		payslips.send(record)
+		mail, = self.mails()
+		for status, error, state, again in (
+			("Sending", None, "queued", False), ("Sent", None, "sent", False), ("Error", "smtplib.SMTPServerDisconnected: Connection unexpectedly closed", "unclear", False),
+			("Error", "smtplib.SMTPRecipientsRefused", "failed", True),
+		):
+			with self.subTest(status=status, error=error):
+				frappe.db.set_value("Email Queue", mail.name, {"status": status, "error": error})
+				seen = self.seen_mail(record)
+				self.assertEqual((seen[state], seen["can_retry"]), (1, again))
+				self.assertEqual(api.retry_payslip_emails(record)["status"], "success" if again else "error")
+		self.assertEqual([(m.name, m.status) for m in self.mails()], [(mail.name, "Not Sent")])  # the same email again, not a second one
+		self.assertEqual(api.retry_payslip_emails(record)["status"], "error")  # the next administrator
+		frappe.db.delete("Email Queue")
+		seen = self.seen_mail(record)
+		self.assertEqual((seen["unclear"], seen["can_retry"]), (1, False))
+		payslips.send(record)
+		self.assertEqual(self.mails(), [])
+
 	def test_no_address_and_failed_submission(self):
 		b = fx.employee("B")
 		self.exclude(self.a, reason="Payment on hold")
@@ -1041,6 +1299,18 @@ class TestSupplementary(SubmissionCase):
 		for run in (main, first, second):
 			self.assertAlmostEqual(self.pay(run).total_debit, self.slips(run)[0].net_pay, 0)
 		self.assertAlmostEqual(gl(self.payable), 0, 1)
+
+	def test_main_payroll_that_became_empty(self):
+		"""B was re-included into a run of its own, then the only employee of the main run left."""
+		a, b = fx.employee("A"), fx.employee("B")
+		self.exclude(b)
+		self.generate()
+		api.reinclude_employee(COMPANY, *self.period, b, self.preview()["snapshot"])
+		self.exclude(a)
+		run = frappe.db.get_value("Salary Slip", {"employee": b, "docstatus": 0}, "payroll_entry")
+		self.assertTrue(self.preview()["payroll"]["submission"]["allowed"])
+		self.submit(run)
+		self.assertEqual([s.employee for s in self.slips(run)], [b])
 
 	def test_failed_supplementary_keeps_the_exclusion(self):
 		fx.employee("A")
