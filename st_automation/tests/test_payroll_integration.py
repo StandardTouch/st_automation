@@ -521,6 +521,28 @@ class TestReconciliation(PayrollCase):
 		state = self.preview()["payroll"]
 		self.assertEqual((state["status"], state["submitted_count"]), ("payroll_completed", 3))
 
+	def test_supplementary_run_linked_to_the_old_payroll_does_not_block(self):
+		"""As the first release left it: a draft supplementary payroll that names the old run as its original."""
+		self.period = fx.month(-1)
+		extra = fx.employee("Extra")
+		frappe.db.commit()
+		draft = self.generate()["payroll_entry"]
+		entry, slips = self.legacy_entry([fx.employee("A"), fx.employee("B")])
+		for slip in slips:
+			slip.submit()
+		frappe.db.set_value("Payroll Entry", entry.name, {"docstatus": 1, "status": "Submitted"})
+		frappe.db.set_value("Payroll Entry", draft, {"st_run_type": "Supplementary", "st_original_entry": entry.name})
+		frappe.db.commit()
+
+		state = self.discard_old()
+		self.assertEqual((state["old_payroll"], state["submitted_count"], state["draft_count"]), (None, 0, 1))
+		self.assertEqual(frappe.db.get_value("Payroll Entry", entry.name, "docstatus"), 2)
+		main = self.generate()["payroll_entry"]
+		for name in (main, draft):
+			self.submit_run(name)
+		self.assertEqual(frappe.db.get_value("Salary Slip", {"employee": extra, "docstatus": 1}, "payroll_entry"), draft)
+		self.assertEqual(self.preview()["payroll"]["status"], "payroll_completed")
+
 	def test_old_payroll_with_a_later_repayment_is_kept(self):
 		who = fx.employee("A")
 		fx.loan(who, first_due=fx.month(-1)[1])
