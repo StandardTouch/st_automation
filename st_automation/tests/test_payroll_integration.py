@@ -198,7 +198,7 @@ class TestFuturePeriods(PayrollCase):
 		r = self.generate(fx.month(1))
 		self.assertFalse(r["submission"]["allowed"])
 		self.assertIn("has not started", r["submission"]["reason"])
-		self.assertIn("has not started", api.submit_payroll(r["payroll_entry"])["message"])
+		self.assertIn("has not started", api.submit_payroll(r["payroll_entry"], "x", 1)["message"])
 
 
 class TestLoans(PayrollCase):
@@ -276,7 +276,7 @@ class TestLoans(PayrollCase):
 		real = frappe.db.savepoint
 		with mock.patch("frappe.utils.background_jobs.enqueue", side_effect=lambda m, *a, **k: seen.append(m)), \
 			mock.patch.object(frappe, "enqueue", side_effect=lambda m, *a, **k: seen.append(m)):
-			with drafts._undone():
+			with drafts.undone():
 				frappe.db.after_commit.add(lambda: seen.append("ran"))
 			api.run_payroll_and_report(COMPANY, *fx.month(1), eligibility_snapshot=p["snapshot"], acknowledged_excluded=[])
 		self.assertEqual([m for m in seen if "loan" in str(m).lower() or m == "ran"], [])
@@ -422,8 +422,8 @@ class TestAccess(PayrollCase):
 		can = {k: {a for a in access.ROLES if access.can(a, f"stpt_{k}@example.com")} for k in fx.ROLE_USERS}
 		everything = set(access.ROLES)
 		self.assertEqual(can, {
-			"hr_user": {"view", "prepare"}, "payroll": everything - {"submit"}, "hr": everything, "system": everything,
-			"accounts": {"view", "view_loans", "view_exclusions"}, "nobody": set(),
+			"hr_user": {"view", "prepare"}, "payroll": everything - {"submit", "view_accounting"}, "hr": everything, "system": everything,
+			"accounts": {"view", "view_loans", "view_exclusions", "view_accounting"}, "nobody": set(),
 		})
 		with as_user("accounts"):
 			snapshot = self.preview()["snapshot"]
@@ -545,11 +545,12 @@ class TestGuards(PayrollCase):
 		entry.cancel()
 		self.assertEqual(frappe.db.get_value("Payroll Entry", entry.name, "docstatus"), 2)
 
-	def test_official_submission_is_refused_with_the_reason(self):
-		self.assertIn("switched off", api.submit_payroll(self.entry)["message"])
+	def test_official_submission_needs_a_confirmation_and_the_role(self):
+		self.assertIn("Confirm that", api.submit_payroll(self.entry)["message"])
+		self.assertIn("changed since you reviewed", api.submit_payroll(self.entry, "x", 1)["message"])
 		for user in ("hr_user", "payroll", "accounts"):
 			with as_user(user), self.assertRaises(frappe.PermissionError):
-				api.submit_payroll(self.entry)
+				api.submit_payroll(self.entry, "x", 1)
 		self.assertEqual(frappe.db.get_value("Salary Slip", self.slip, "docstatus"), 0)
 
 

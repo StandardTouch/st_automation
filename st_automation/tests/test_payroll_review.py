@@ -54,7 +54,7 @@ class TestPeriod(PayrollCase):
 					drafts.generate(COMPANY, *bad, snapshot="x")
 		entry = self.generate()["payroll_entry"]
 		frappe.db.set_value("Payroll Entry", entry, "end_date", add_days(end, -1))
-		self.assertIn("one full calendar month", api.submit_payroll(entry)["message"])
+		self.assertIn("one full calendar month", api.submit_payroll(entry, "x", 1)["message"])
 		self.assertEqual(frappe.db.count("Payroll Entry", {"company": COMPANY}), 1)
 
 	def test_leap_february_and_new_year_payroll(self):

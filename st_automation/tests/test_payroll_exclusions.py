@@ -355,6 +355,13 @@ class TestDrafts(ExclusionCase):
 		self.assertEqual({d["employee"] for d in doc.get_salary_slip_details()}, {b})
 		with extensions.service():
 			doc.flags.ignore_permissions = True
+			with self.assertRaises(frappe.LinkExistsError):
+				doc.cancel()  # HRMS deletes the slips, but the submission record refers to them
+			frappe.db.rollback()
+			frappe.db.delete("Payroll Submission Document", {"parenttype": "Payroll Submission"})
+			frappe.db.delete("Payroll Submission")
+			doc = frappe.get_doc("Payroll Entry", entry)
+			doc.flags.ignore_permissions = True
 			doc.cancel()  # native reversal of a disposable run
 		self.assertEqual(frappe.db.get_value("Salary Slip", discarded, "docstatus"), 2)
 		frappe.db.rollback()

@@ -61,6 +61,7 @@ def setup_site():
 	order = frappe.db.get_value("Loan Demand Offset Order", {"title": "STPT Order"}) or _once(
 		"Loan Demand Offset Order", {"title": "STPT Order"}, title="STPT Order",
 		components=[{"demand_type": t} for t in ("EMI (Principal + Interest)", "Penalty", "Charges")])
+	set_offset_order(order)
 	for company, abbr in ((COMPANY, ABBR), (OTHER, OTHER_ABBR)):
 		_once("Company", company, company_name=company, abbr=abbr, default_currency="INR", country="India", chart_of_accounts="Standard")
 		payable = account(company, abbr, "STPT Payroll Payable", "Current Liabilities", "Liability", "Payable")
@@ -94,6 +95,14 @@ def setup_site():
 		_once("User", f"stpt_{user}@example.com", email=f"stpt_{user}@example.com", first_name=f"STPT {user}", send_welcome_email=0)
 	restore_access()
 	frappe.db.commit()
+
+
+def set_offset_order(order, *types):
+	doc = frappe.get_doc("Loan Demand Offset Order", order)
+	doc.set("components", [{"demand_type": t} for t in types or ("EMI (Principal + Interest)", "Penalty", "Additional Interest", "Charges")])
+	doc.save()
+	frappe.db.commit()
+	frappe.clear_cache()
 
 
 def set_roles(user, *roles):
@@ -142,11 +151,11 @@ def reset():
 	frappe.db.rollback()
 	companies = (COMPANY, OTHER)
 	child_of = lambda parent: [d for d in frappe.get_all("DocField", {"parent": parent, "fieldtype": ["like", "Table%"]}, pluck="options")]  # noqa: E731
-	for doctype in ("Salary Slip", "Payroll Entry", "Journal Entry", "Salary Structure Assignment", "Loan Repayment Schedule", "Loan"):
+	for doctype in ("Payroll Submission", "Salary Slip", "Payroll Entry", "Journal Entry", "Salary Structure Assignment", "Loan Repayment Schedule", "Loan"):
 		for child in set(child_of(doctype)):
 			frappe.db.sql(f"delete c from `tab{child}` c join `tab{doctype}` p on p.name = c.parent where p.company in %s", (companies,))
 	for doctype in (
-		"Payroll Exclusion", "Salary Slip", "Payroll Entry", "Journal Entry", "GL Entry", "Payment Ledger Entry", "Additional Salary", "Salary Structure Assignment",
+		"Payroll Submission", "Payroll Exclusion", "Salary Slip", "Payroll Entry", "Journal Entry", "GL Entry", "Payment Ledger Entry", "Additional Salary", "Salary Structure Assignment",
 		"Loan Demand", "Loan Interest Accrual", "Loan Repayment", "Loan Disbursement", "Loan Repayment Schedule",
 		"Process Loan Demand", "Process Loan Interest Accrual", "Loan", "Employee",
 	):
@@ -214,12 +223,13 @@ def post_loan(name):
 
 
 def complete(entry):
-	"""Finish a run as official submission will: HRMS submits the slips and books the salary accrual."""
-	from st_automation.payroll.extensions import service
-
-	with service():
-		frappe.get_doc("Payroll Entry", entry).submit_salary_slips()
-	frappe.db.commit()
+	"""Submit a run officially, as the session user."""
+	seen = api.get_payroll_confirmation(entry)
+	assert seen["status"] == "success", seen["message"]
+	assert seen["data"]["can_submit"], (seen["data"]["blockers"], seen["data"]["changes"])
+	done = api.submit_payroll(entry, seen["data"]["snapshot"], 1)
+	assert done["status"] == "success", done["message"]
+	return done["data"]["submission"]
 
 
 def fingerprint():

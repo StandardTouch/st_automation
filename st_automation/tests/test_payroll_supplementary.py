@@ -1,7 +1,6 @@
 """Phase 2: pending employees, supplementary payroll, background runs and the permission report.
 
-Official submission is still switched off. `payroll_fixtures.complete` finishes a main payroll with the
-native HRMS functions so that supplementary payroll can be tested. Destructive, see test_payroll_integration.
+`payroll_fixtures.complete` submits a main payroll officially. Destructive, see test_payroll_integration.
 """
 import json
 from unittest import mock
@@ -195,8 +194,8 @@ class TestJobs(SupplementaryCase):
 		self.addCleanup(fx.restore_access)
 		with mock.patch.object(jobs, "_WEB_SECONDS", 99):
 			main = self.generate()["payroll_entry"]
-		self.exclude(self.people[0])
-		fx.complete(main)
+			self.exclude(self.people[0])
+			fx.complete(main)
 		with as_user("payroll"):
 			self.supplementary(self.people[0])
 		fx.set_roles("payroll", "HR User")
