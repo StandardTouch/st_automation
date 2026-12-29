@@ -3,7 +3,7 @@ from frappe.utils import (
 	nowdate, getdate, cint, add_months, get_last_day
 )
 import json
-from st_automation.payroll import access, drafts, eligibility, jobs, period, reconcile
+from st_automation.payroll import access, corrections, drafts, eligibility, exclusions, jobs, period, reconcile, review
 from st_automation.api.utils import (
 	success_response, error_response, safe_float, safe_int
 )
@@ -34,6 +34,26 @@ def _period_overview(company, start_date, end_date):
 	return state, people
 
 
+def _overview(company, start_date, end_date):
+	"""Everything the payroll page shows of one period. Every change answers with it again."""
+	state, people = _period_overview(company, start_date, end_date)
+	reviewed = review.build(state, people)
+	people.pop("exclusions")  # complete records, with remarks not everybody may read
+	return {
+		"company": company,
+		"period_token": eligibility.period_token(start_date, end_date),
+		**people,
+		"eligible_count": len(people["eligible"]),
+		"excluded_count": len(people["excluded"]),
+		"pending_count": len(people["pending"]),
+		"payroll": state,
+		"review": reviewed,
+		"actions": {a: access.can(a) for a in ("prepare", "exclude", "prepare_supplementary", "view_exclusions", "view_loans")},
+		"exclusion_reasons": exclusions.reasons(),
+		"job": jobs.state(company),
+	}
+
+
 @frappe.whitelist()
 def get_payroll_eligibility(company, start_date, end_date):
 	"""Read-only: who a payroll run would include/exclude, what already exists for the
@@ -44,17 +64,7 @@ def get_payroll_eligibility(company, start_date, end_date):
 	access.require_payroll("view", company)
 	try:
 		start_date, end_date = period.month(start_date, end_date)
-		state, people = _period_overview(company, start_date, end_date)
-		return success_response({
-			"company": company,
-			"period_token": eligibility.period_token(start_date, end_date),
-			**people,
-			"eligible_count": len(people["eligible"]),
-			"excluded_count": len(people["excluded"]),
-			"pending_count": len(people["pending"]),
-			"payroll": state,
-			"job": jobs.state(company),
-		})
+		return success_response(_overview(company, start_date, end_date))
 	except frappe.PermissionError:
 		raise
 	except Exception as e:
@@ -260,7 +270,8 @@ def get_payroll_dashboard_summary(company=None, month=None, year=None):
 			"payroll_status": state["status"],
 			"payroll_status_label": state["status_label"],
 			"pending_count": len(people["pending"]),
-			"is_fully_processed": state["status"] in ("payroll_completed", "payment_completed") and not people["pending"]
+			"excluded_employees_count": len(people["exclusions"]),
+			"is_fully_processed": state["status"] in ("payroll_completed", "payment_completed") and not people["pending"] and not people["exclusions"]
 		})
 	except frappe.PermissionError:
 		raise
@@ -657,6 +668,79 @@ def get_payroll_progress(company):
 	return success_response({"job": job, "result": _run_result(company, job["start_date"], job["end_date"], job["outcome"]) if done else None})
 
 
+@frappe.whitelist()
+def cancel_payroll_job(company):
+	"""Take back a background run that is still waiting for a worker."""
+	access.require_payroll("prepare", company)
+	return _correction(lambda: jobs.cancel(company), lambda _: "The waiting payroll run was cancelled. No salary slip was saved.")
+
+
+def _correction(change, message, overview=None):
+	"""Run a change that is saved completely or not at all, and answer with the period as it is now."""
+	try:
+		result = change()
+	except frappe.PermissionError:
+		frappe.db.rollback()
+		raise
+	except Exception as e:
+		frappe.db.rollback()
+		return error_response(_reason(e, "Unexpected error. Nothing was changed."), e)
+	return success_response(_overview(*overview) if overview else None, message=message(result))
+
+
+@frappe.whitelist()
+def exclude_employees(company, start_date, end_date, employees, reason, remarks=None, snapshot=None):
+	"""Leave employees out of a payroll period. Their draft salary slips are cancelled and kept."""
+	return _correction(
+		lambda: corrections.exclude(company, start_date, end_date, employees, reason, remarks, snapshot),
+		lambda names: f"{len(names)} employee(s) excluded from this payroll.", (company, start_date, end_date))
+
+
+@frappe.whitelist()
+def reinclude_employee(company, start_date, end_date, employee, snapshot=None):
+	return _correction(
+		lambda: corrections.reinclude(company, start_date, end_date, employee, snapshot),
+		lambda slip: f"Employee re-included with new draft salary slip {slip}." if slip else "Employee re-included.", (company, start_date, end_date))
+
+
+@frappe.whitelist()
+def recalculate_employee(company, start_date, end_date, employee, snapshot=None):
+	return _correction(
+		lambda: corrections.recalculate(company, start_date, end_date, employee, snapshot),
+		lambda r: f"Recalculated. New draft salary slip {r[0]}." if r[1] else "Recalculated. The amounts are the same, the draft was kept.", (company, start_date, end_date))
+
+
+@frappe.whitelist()
+def calculate_pending_employee(company, start_date, end_date, employee):
+	"""What a pending employee would be paid now. Saves nothing."""
+	try:
+		return success_response(review.breakdown(corrections.calculate(company, start_date, end_date, employee)))
+	except frappe.PermissionError:
+		raise
+	except Exception as e:
+		return error_response(_reason(e, "The employee could not be calculated."), e)
+	finally:
+		frappe.db.rollback()
+
+
+@frappe.whitelist()
+def get_salary_calculation(salary_slip):
+	"""The lines of one salary slip, also of a cancelled one."""
+	access.require("view")
+	if not frappe.db.exists("Salary Slip", salary_slip):
+		return error_response("Salary Slip not found.")
+	slip = frappe.get_doc("Salary Slip", salary_slip)
+	access.require_document("view", slip)
+	return success_response(review.breakdown(slip))
+
+
+@frappe.whitelist()
+def get_exclusion_history(company, start_date, end_date, employee):
+	access.require("view_exclusions")
+	access.require_payroll("view", company)
+	return success_response(exclusions.history(company, start_date, end_date, employee))
+
+
 def _run_result(company, start_date, end_date, outcome=None):
 	"""What the review screen shows. Always read back from the documents."""
 	state, people = _period_overview(company, start_date, end_date)
@@ -664,9 +748,10 @@ def _run_result(company, start_date, end_date, outcome=None):
 
 
 @frappe.whitelist()
-def run_payroll_and_report(company, start_date, end_date, cost_center=None, eligibility_snapshot=None, acknowledged_excluded=None):
+def run_payroll_and_report(company, start_date, end_date, cost_center=None, eligibility_snapshot=None, acknowledged_excluded=None, employees=None):
 	"""Create draft salary slips for every eligible employee without one, and return the period.
 
+	With `employees`: a supplementary payroll for exactly these, after the main payroll is completed.
 	Nothing is submitted and no loan record changes. See st_automation/payroll/drafts.py.
 	"""
 	_assert_hr_admin()
@@ -675,7 +760,7 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 	access.require_payroll("prepare", company)
 	try:
 		jobs.refuse_if_active(company)
-		request = {"snapshot": eligibility_snapshot, "acknowledged_excluded": acknowledged_excluded, "cost_center": cost_center}
+		request = {"snapshot": eligibility_snapshot, "acknowledged_excluded": acknowledged_excluded, "cost_center": cost_center, "employees": employees}
 		pending = drafts.plan(company, start_date, end_date, **request)[1]
 		if jobs.needed(company, pending):
 			job = jobs.start(company, start_date, end_date, **request)

@@ -10,48 +10,77 @@ print) are the reviewed amounts: there is no second set of projected figures.
 """
 from contextlib import contextmanager
 
+import json
+
 import frappe
 from frappe.utils import add_days, flt, getdate, nowdate, strip_html
 from rq.timeouts import JobTimeoutException
 
-from st_automation.payroll import access, eligibility, period, reconcile
+from st_automation.payroll import access, eligibility, exclusions, period, reconcile
 from st_automation.payroll.extensions import loan_scope, service
 from st_automation.payroll.lock import payroll_lock
 
 
-def plan(company, start_date, end_date, snapshot, acknowledged_excluded=None, cost_center=None):
-	"""Check the request against the current records. Returns (Payroll Entry values, employees)."""
+def plan(company, start_date, end_date, snapshot, acknowledged_excluded=None, cost_center=None, employees=None):
+	"""Check the request against the current records. Returns (Payroll Entry values, employees).
+
+	Without `employees`: everyone payable who has no slip and is not excluded. With `employees`: a
+	supplementary payroll for exactly these, once the main payroll is officially completed.
+	"""
 	access.require_payroll("prepare", company)
-	start, end = _checked_period(company, start_date, end_date)
+	start, end = checked_period(company, start_date, end_date)
+	chosen = list(dict.fromkeys(eligibility.as_list(employees)))
+	if employees is not None and not chosen:
+		frappe.throw("Select at least one employee.")
 	before = reconcile.period_state(company, start, end)
 	people = eligibility.evaluate(company, start, end, before["rows"])
+	if chosen:  # only these are paid, so nobody else needs to be acknowledged
+		acknowledged_excluded = [e["name"] for e in people["excluded"]]
 	problem = eligibility.confirmation_error(people, people["snapshot"], snapshot, acknowledged_excluded)
 	if problem:
 		frappe.throw(problem)
 	# Any further run beside live salary slips is supplementary.
 	run_type = "Supplementary" if before["rows"] else "Main"
-	if people["pending"] and run_type == "Supplementary" and not access.can("prepare_supplementary"):
+	if (chosen or (people["pending"] and run_type == "Supplementary")) and not access.can("prepare_supplementary"):
 		frappe.throw(
 			"Salary slips already exist for this period. Only a Payroll Manager, HR Manager or "
 			"System Manager can prepare a supplementary payroll.",
 			frappe.PermissionError,
 		)
+	if chosen:
+		pending = _supplementary(chosen, before, people)
+	elif people["pending"] and before["main_completed"]:
+		frappe.throw("The main payroll of this period is completed. Select the employees for a supplementary payroll under Pending Employees.")
+	else:
+		pending = people["pending"]
+		if not pending and not before["rows"]:
+			frappe.throw("Every payable employee is excluded from this payroll. Re-include at least one employee first.")
 	return {
 		"company": company, "start_date": start, "end_date": end, "cost_center": cost_center, "st_run_type": run_type,
-		"st_original_entry": next((r["name"] for r in before["runs"] if r["total_processed"]), None),
-	}, people["pending"]
+		"st_original_entry": before["main_entry"],
+	}, pending
 
 
-def generate(company, start_date, end_date, snapshot, acknowledged_excluded=None, cost_center=None, progress=None):
-	"""Create draft slips for every eligible employee who has none. Saved in one transaction."""
-	request = (company, start_date, end_date, snapshot, acknowledged_excluded, cost_center)
+def _supplementary(chosen, state, people):
+	if not state["main_completed"]:
+		frappe.throw("A supplementary payroll opens after the main payroll of this period is officially completed. Until then, re-include the employee.")
+	open_now = {e["name"] for e in people["eligible"] if e["state"] in ("Ready", "Excluded")}
+	refused = [name for name in chosen if name not in open_now]
+	if refused:
+		frappe.throw(f"Not available for a supplementary payroll of this company and period: {', '.join(refused)}. They have a salary slip already or are not payable.")
+	return chosen
+
+
+def generate(company, start_date, end_date, snapshot, acknowledged_excluded=None, cost_center=None, employees=None, progress=None):
+	"""Create draft slips for the employees of `plan`. Saved in one transaction."""
+	request = (company, start_date, end_date, snapshot, acknowledged_excluded, cost_center, employees)
 	access.require_payroll("prepare", company)
 	with payroll_lock(company):
 		values, pending = plan(*request)
 		if not pending:
 			return {"payroll_entry": None, "created": 0, "failed": [], "run_type": None}
 		with service():
-			calculated, failed = _calculate(values, pending, progress)
+			calculated, failed = calculate(values, pending, progress)
 			# Calculating takes time and reads current records: the confirmed preview must still hold.
 			plan(*request)
 			if not calculated:
@@ -60,22 +89,35 @@ def generate(company, start_date, end_date, snapshot, acknowledged_excluded=None
 				progress(len(pending), len(pending), "Saving draft salary slips")
 			for f in failed:
 				frappe.log_error(title="Payroll draft not created", message=f"{f['employee']}: {f['error']}")
-			entry = _new_entry(values, list(calculated))
-			entry.flags.st_calculated = calculated
-			entry.insert(ignore_permissions=True)
-			entry.submit()
+			entry = store(values, calculated, failed)
+			if employees:
+				exclusions.supplementary_drafted(entry)
 		frappe.db.commit()
 		return {"payroll_entry": entry.name, "created": len(calculated), "failed": failed, "run_type": values["st_run_type"]}
+
+
+def store(values, calculated, failed=()):
+	"""Save a new run with its calculated slips. The caller commits."""
+	entry = _new_entry(values, list(calculated))
+	entry.st_failed = json.dumps([{k: f[k] for k in ("employee", "error")} for f in failed]) if failed else None
+	entry.flags.st_calculated = calculated
+	entry.insert(ignore_permissions=True)
+	entry.submit()
+	return entry
+
+
+def insert_slip(result, entry):
+	slip = frappe.get_doc({**result, "payroll_entry": entry})
+	# HRMS validated and calculated this slip a moment ago. Validating again would read the loans
+	# without the instalments that were undone, and store a smaller deduction.
+	slip.flags.ignore_validate = True
+	return slip.insert(ignore_permissions=True).name
 
 
 def insert_slips(entry):
 	"""Called by the Payroll Entry while it is being submitted (see ManagedPayrollEntry)."""
 	for result in entry.flags.st_calculated.values():
-		slip = frappe.get_doc({**result, "payroll_entry": entry.name})
-		# HRMS validated and calculated this slip a moment ago. Validating again would read the loans
-		# without the instalments that were undone, and store a smaller deduction.
-		slip.flags.ignore_validate = True
-		slip.insert(ignore_permissions=True)
+		insert_slip(result, entry.name)
 	entry.db_set({"salary_slips_created": 1, "status": "Submitted", "error_message": ""})
 
 
@@ -92,18 +134,28 @@ def changed_amounts(payroll_entry):
 	with service():
 		for name in frappe.get_all("Salary Slip", {"payroll_entry": entry.name, "docstatus": 0}, pluck="name", order_by="name"):
 			slip = frappe.get_doc("Salary Slip", name)
-			stored = _amounts(slip.as_dict())
 			try:
-				with _undone():
-					frappe.db.delete("Salary Slip", {"name": name})  # HRMS allows one slip per employee and period
-					current = _amounts(_calculate_slip(entry, slip.employee))
-				difference = {k: [stored.get(k), current.get(k)] for k in {**stored, **current} if stored.get(k) != current.get(k)}
+				difference = differences(slip.as_dict(), calculate_in(entry.name, slip.employee, name))
 			except Exception as e:
 				frappe.clear_messages()
 				difference = {"error": strip_html(str(e))}
 			if difference:
 				changes.append({"salary_slip": name, "employee": slip.employee, "changes": difference})
 	return changes
+
+
+def calculate_in(entry, employee, replaces=None):
+	"""Calculate one slip for an existing run, as if the slip it replaces did not exist. Rolls back."""
+	with _undone():
+		if replaces:
+			frappe.db.delete("Salary Slip", {"name": replaces})  # HRMS allows one slip per employee and period
+		return _calculate_slip(frappe.get_doc("Payroll Entry", entry), employee)
+
+
+def differences(stored, current):
+	"""{amount: [stored, current]} for every amount that is not the same on both slips."""
+	stored, current = _amounts(stored), _amounts(current)
+	return {k: [stored.get(k), current.get(k)] for k in {**stored, **current} if stored.get(k) != current.get(k)}
 
 
 def _amounts(slip):
@@ -119,7 +171,7 @@ def _amounts(slip):
 	return out
 
 
-def _checked_period(company, start_date, end_date):
+def checked_period(company, start_date, end_date):
 	from erpnext.accounts.utils import get_fiscal_year
 
 	start, end = period.month(start_date, end_date)
@@ -139,7 +191,7 @@ def loan_filters(company, employees):
 	}
 
 
-def _calculate(values, employees, progress=None):
+def calculate(values, employees, progress=None):
 	"""Let HRMS calculate every slip and undo it. One short transaction for each employee, so rows
 	that Lending and the naming series lock are not held for the whole run."""
 	calculated, failed = {}, []

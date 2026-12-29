@@ -7,7 +7,7 @@ kept in Redis is only information. It never decides what exists: that is always 
 """
 import frappe
 from frappe.utils import cint, now_datetime, strip_html, time_diff_in_seconds
-from frappe.utils.background_jobs import is_job_enqueued
+from frappe.utils.background_jobs import get_job, get_queue, get_workers, is_job_enqueued
 
 from st_automation.payroll import drafts
 from st_automation.payroll.lock import is_locked, payroll_lock
@@ -41,7 +41,22 @@ def state(company):
 		alive = is_job_enqueued(job["id"]) and (job["status"] == "queued" or is_locked(company))
 		if not alive:
 			job = {**job, "status": "failed", "error": "The background job stopped before it finished. No salary slip was saved. Start it again."}
+	if job and job["status"] == "queued" and not get_workers(get_queue("long")):
+		job = {**job, "no_worker": True, "stage": "No background worker is running for long jobs, so this has not started. It starts by itself once an administrator starts one."}
 	return job
+
+
+def cancel(company):
+	"""Take back a run that has not started. A running one ends by itself: it saves everything or nothing."""
+	job = state(company)
+	if not job or job["status"] != "queued":
+		frappe.throw("Only a payroll run that is still waiting can be cancelled.")
+	queued = get_job(job["id"])
+	if queued and queued.is_started:  # a worker took it a moment ago
+		frappe.throw("The payroll run has just started and can no longer be cancelled.")
+	_save({k: v for k, v in job.items() if k != "no_worker"}, status="cancelled", stage="Cancelled")  # `run` reads this first
+	if queued:
+		queued.delete()
 
 
 def refuse_if_active(company):
@@ -68,6 +83,9 @@ def start(company, start_date, end_date, **request):
 
 def run(job, request):
 	"""Worker entry point. Not whitelisted."""
+	last = frappe.cache.get_value(_key(job["company"]))
+	if last and (last["id"] != job["id"] or last["status"] == "cancelled"):
+		return
 	_save(job, status="running", stage="Checking employees")
 	try:
 		if not cint(frappe.db.get_value("User", frappe.session.user, "enabled")):

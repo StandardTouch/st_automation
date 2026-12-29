@@ -104,7 +104,7 @@ class TestGeneration(PayrollCase):
 			frappe.defaults.set_user_default("company", company, "stpt_hr@example.com")
 			frappe.clear_cache(user="stpt_hr@example.com")
 			with as_user("hr"), extensions.service():
-				calculated, failed = drafts._calculate({
+				calculated, failed = drafts.calculate({
 					"company": COMPANY, "start_date": self.period[0], "end_date": self.period[1],
 					"cost_center": None, "st_run_type": "Main", "st_original_entry": None,
 				}, [a])
@@ -423,7 +423,7 @@ class TestAccess(PayrollCase):
 		everything = set(access.ROLES)
 		self.assertEqual(can, {
 			"hr_user": {"view", "prepare"}, "payroll": everything - {"submit"}, "hr": everything, "system": everything,
-			"accounts": {"view", "view_loans"}, "nobody": set(),
+			"accounts": {"view", "view_loans", "view_exclusions"}, "nobody": set(),
 		})
 		with as_user("accounts"):
 			snapshot = self.preview()["snapshot"]

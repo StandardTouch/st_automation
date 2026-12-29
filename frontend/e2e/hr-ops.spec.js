@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { test, expect, mockApi, summary, emp, hasHeaderOverflow } from './fixtures.js';
+import { test, expect, mockApi, summary, emp, payrollOverview, payrollRow, hasHeaderOverflow } from './fixtures.js';
 
 const go = (page, route) => page.goto(`/hr-ops#/${route}`);
 const isDesktop = (page) => page.viewportSize().width >= 1024;
@@ -30,12 +30,12 @@ test.describe('Payroll readiness and confirmation (mocked API, nothing real runs
 
   test('run requires period confirmation and exclusion acknowledgement, then sends the snapshot', async ({ page }) => {
     const calls = await mockApi(page, {
-      'payroll.get_payroll_eligibility': () => ({ snapshot: 'SNAP1', eligible: [emp(1), emp(2)], excluded: [{ ...emp(3), reason: 'No salary structure assignment effective by 2026-11-30' }], not_applicable: [] }),
+      'payroll.get_payroll_eligibility': () => payrollOverview([payrollRow(1), payrollRow(2), payrollRow(3, 'missing_structure', { issue: 'No salary structure assignment effective by 2026-11-30' })]),
       'payroll.run_payroll_and_report': () => ({ successful: [], failed: [], total_processed: 0, total_gross: 0, total_deductions: 0, total_net_payout: 0, payroll_entry: 'PE-MOCK' }),
     });
     await go(page, 'run-payroll');
-    const start = page.getByRole('button', { name: /start payroll processing/i });
-    await expect(page.getByText('Included: 2 employees')).toBeVisible();
+    const start = page.getByRole('button', { name: /generate drafts/i });
+    await expect(page.getByText('Included Employees: 2 of 2')).toBeVisible();
     await expect(page.getByText(/Person 3 \(E3\)/)).toBeVisible();
     await expect(page.getByText(/No salary structure assignment effective/)).toBeVisible();
     await expect(start).toBeDisabled();
@@ -55,24 +55,24 @@ test.describe('Payroll readiness and confirmation (mocked API, nothing real runs
     let n = 0;
     const calls = await mockApi(page, {
       'payroll.get_payroll_eligibility': () => (++n === 1
-        ? { snapshot: 'SNAP1', eligible: [emp(1)], excluded: [emp(2)], not_applicable: [] }
-        : { snapshot: 'SNAP2', eligible: [emp(1), emp(2)], excluded: [emp(3)], not_applicable: [] }),
+        ? payrollOverview([payrollRow(1), payrollRow(2, 'missing_structure')])
+        : payrollOverview([payrollRow(1), payrollRow(2), payrollRow(3, 'missing_structure')], { snapshot: 'SNAP2' })),
     });
     await go(page, 'run-payroll');
     await page.getByTestId('confirm-period').check();
     await page.getByTestId('ack-excluded').check();
-    await page.getByRole('button', { name: /start payroll processing/i }).click();
+    await page.getByRole('button', { name: /generate drafts/i }).click();
     await expect(page.getByTestId('eligibility-changed')).toBeVisible();
     await expect(page.getByTestId('ack-excluded')).not.toBeChecked();
-    await expect(page.getByRole('button', { name: /start payroll processing/i })).toBeDisabled();
+    await expect(page.getByRole('button', { name: /generate drafts/i })).toBeDisabled();
     expect(calls.some((c) => c.method === 'payroll.run_payroll_and_report')).toBe(false);
   });
 
   test('blocked when nobody is eligible', async ({ page }) => {
-    await mockApi(page, { 'payroll.get_payroll_eligibility': () => ({ snapshot: 'S', eligible: [], excluded: [emp(1), emp(2)], not_applicable: [] }) });
+    await mockApi(page, { 'payroll.get_payroll_eligibility': () => payrollOverview([payrollRow(1, 'missing_structure'), payrollRow(2, 'missing_structure')]) });
     await go(page, 'run-payroll');
     await expect(page.getByTestId('run-payroll-readiness-warning')).toContainText(/can't run yet/i);
-    await expect(page.getByRole('button', { name: /start payroll processing/i })).toBeDisabled();
+    await expect(page.getByRole('button', { name: /generate drafts/i })).toBeDisabled();
   });
 });
 

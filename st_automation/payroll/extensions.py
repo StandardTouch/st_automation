@@ -17,7 +17,7 @@ def _flag(name, value):
 
 
 def service():
-	"""Marks the current request as the payroll service. Only payroll/drafts.py opens it."""
+	"""Marks the current request as the payroll service. Only payroll/drafts.py and payroll/corrections.py open it."""
 	return _flag("st_payroll_service", True)
 
 
@@ -130,6 +130,12 @@ class ManagedPayrollEntry:
 		if self.get("st_managed"):
 			self._service_only()
 		return super().submit_salary_slips()
+
+	def get_linked_salary_slips(self):
+		"""HRMS cancels and deletes these when a run is cancelled. Slips discarded by an exclusion or a
+		recalculation are audit records and stay."""
+		slips = super().get_linked_salary_slips()
+		return [s for s in slips if s.docstatus != 2] if self.get("st_managed") else slips
 
 	def _service_only(self):
 		if not in_service():

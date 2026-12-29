@@ -140,7 +140,7 @@ export function PayrollDashboard({
           </h3>
           <p className="text-sm text-gray-700 dark:text-slate-200">
             {readyState === 'done' && `Generated and submitted ${summary?.processed_slips_count} salary slips. Total payout: ${formatCurrency(summary?.total_net_payout)}.`}
-            {readyState === 'existing' && `${summary.draft_count || 0} draft and ${summary.submitted_count || 0} submitted salary slips.${summary.pending_count ? ` ${summary.pending_count} employees still to prepare.` : ''}`}
+            {readyState === 'existing' && `${summary.draft_count || 0} draft and ${summary.submitted_count || 0} submitted salary slips.${summary.pending_count ? ` ${summary.pending_count} employees still to prepare.` : ''}${summary.excluded_employees_count ? ` ${summary.excluded_employees_count} excluded.` : ''}`}
             {readyState === 'blocked' && `None of the ${activeEmployees} active employees has a salary structure assigned, so payroll cannot run yet.`}
             {readyState === 'partial' && `${missingCount} of ${activeEmployees} active employees have no salary structure and will be skipped.`}
             {readyState === 'ready' && 'Prepares draft salary slips with bonuses and loan instalments for review.'}
@@ -150,7 +150,7 @@ export function PayrollDashboard({
         </div>
 
         <div className="flex flex-col sm:flex-row items-center gap-3 z-10 w-full md:w-auto">
-          {readOnly ? null : readyState === 'blocked' ? (
+          {readOnly ? (hasPayroll && <Button size="lg" variant="secondary" onClick={onRunPayroll} className="w-full sm:w-auto">Review Payroll</Button>) : readyState === 'blocked' ? (
             <Button
               size="lg"
               variant="primary"

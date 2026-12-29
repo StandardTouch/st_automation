@@ -1,7 +1,7 @@
 import { test as base, expect } from '@playwright/test';
 
-import { PROFILE, summary, emp, DEFAULTS } from './mock-data.js';
-export { PROFILE, summary, emp };
+import { PROFILE, summary, emp, payrollOverview, payrollRow, DEFAULTS } from './mock-data.js';
+export { PROFILE, summary, emp, payrollOverview, payrollRow };
 
 // Mock every Frappe API call. `handlers` override/extend DEFAULTS: (params, calls) => data.
 // Returns the recorded calls so tests can assert what the UI sent (writes are never real).

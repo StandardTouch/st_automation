@@ -42,7 +42,7 @@ export const payrollApi = {
   disburseLoan: (loan_name, disbursement_date) =>
     callApi('st_automation.api.payroll.disburse_loan', { loan_name, disbursement_date }, 'POST'),
   
-  runPayrollAndReport: (company, startDate, endDate, costCenter, eligibilitySnapshot, acknowledgedExcluded = []) => 
+  runPayrollAndReport: (company, startDate, endDate, costCenter, eligibilitySnapshot, acknowledgedExcluded = [], employees = null) =>
     callApi('st_automation.api.payroll.run_payroll_and_report', {
       company,
       start_date: startDate,
@@ -50,7 +50,29 @@ export const payrollApi = {
       cost_center: costCenter,
       eligibility_snapshot: eligibilitySnapshot,
       acknowledged_excluded: JSON.stringify(acknowledgedExcluded),
+      ...(employees ? { employees: JSON.stringify(employees) } : {}), // a supplementary payroll for exactly these
     }),
+
+  excludeEmployees: (company, startDate, endDate, employees, reason, remarks, snapshot) =>
+    callApi('st_automation.api.payroll.exclude_employees', { company, start_date: startDate, end_date: endDate, employees: JSON.stringify(employees), reason, remarks, snapshot }),
+
+  reincludeEmployee: (company, startDate, endDate, employee, snapshot) =>
+    callApi('st_automation.api.payroll.reinclude_employee', { company, start_date: startDate, end_date: endDate, employee, snapshot }),
+
+  recalculateEmployee: (company, startDate, endDate, employee, snapshot) =>
+    callApi('st_automation.api.payroll.recalculate_employee', { company, start_date: startDate, end_date: endDate, employee, snapshot }),
+
+  calculatePendingEmployee: (company, startDate, endDate, employee) =>
+    callApi('st_automation.api.payroll.calculate_pending_employee', { company, start_date: startDate, end_date: endDate, employee }),
+
+  getSalaryCalculation: (salarySlip) =>
+    callApi('st_automation.api.payroll.get_salary_calculation', { salary_slip: salarySlip }, 'GET'),
+
+  getExclusionHistory: (company, startDate, endDate, employee) =>
+    callApi('st_automation.api.payroll.get_exclusion_history', { company, start_date: startDate, end_date: endDate, employee }, 'GET'),
+
+  cancelJob: (company) =>
+    callApi('st_automation.api.payroll.cancel_payroll_job', { company }),
 
   getPayrollEligibility: (company, startDate, endDate) =>
     callApi('st_automation.api.payroll.get_payroll_eligibility', { company, start_date: startDate, end_date: endDate }, 'GET'),

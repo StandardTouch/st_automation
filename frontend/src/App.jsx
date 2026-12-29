@@ -197,7 +197,8 @@ export function AppContent() {
           if (prev) {
             if (prev === 'recruitment-pipeline' || prev === 'job-openings') return isRecruiter ? prev : (isEmployee ? 'salary-slips' : 'staff-feedback');
             if (prev === 'my-interviews') return isInterviewer ? prev : (isEmployee ? 'salary-slips' : 'staff-feedback');
-            if (prev === 'run-payroll' || prev === 'onboarding-pipeline' || prev === 'exit-pipeline' || prev === 'templates' || prev === 'diagnostics') {
+            if (prev === 'run-payroll') return canViewPayroll ? prev : (isEmployee ? 'salary-slips' : 'staff-feedback');
+            if (prev === 'onboarding-pipeline' || prev === 'exit-pipeline' || prev === 'templates' || prev === 'diagnostics') {
               return isHR ? prev : canViewPayroll ? 'payroll-command' : (isEmployee ? 'salary-slips' : 'staff-feedback');
             }
             if (prev === 'salary-slips') return (canViewPayroll || isEmployee) ? prev : 'staff-feedback';
@@ -388,7 +389,7 @@ export function AppContent() {
       'my-interviews': isInterviewer,
       'offer-letters': true, // server scopes to own contract for non-HR
       'salary-slips': canViewPayroll || isEmployee,
-      'payroll-command': canViewPayroll, 'loans': canViewLoans,
+      'payroll-command': canViewPayroll, 'run-payroll': canViewPayroll, 'loans': canViewLoans,
       'staff-feedback': true, 'my-feedback': true,
     };
     // Any other known tab is HR-only.
@@ -632,7 +633,7 @@ export function AppContent() {
 
   const handleExecutePayroll = async (comp, sDate, eDate, rules = {}) => {
     try {
-      const res = await payrollApi.runPayrollAndReport(comp, sDate, eDate, undefined, rules.eligibilitySnapshot, rules.acknowledgedExcluded || []);
+      const res = await payrollApi.runPayrollAndReport(comp, sDate, eDate, undefined, rules.eligibilitySnapshot, rules.acknowledgedExcluded || [], rules.employees);
       addToast(res.message || 'Draft payroll prepared.', res.data?.failed?.length ? 'warning' : 'success');
       loadPayroll();
       return res.data;

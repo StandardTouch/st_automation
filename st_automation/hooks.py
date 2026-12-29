@@ -81,6 +81,7 @@ doc_events = {
 	"Salary Slip": {
 		"validate": [
 			"st_automation.payroll.guards.protect_managed",
+			"st_automation.payroll.exclusions.refuse_excluded",
 			"st_automation.api.salary_slip.block_overlapping_slip",
 		],
 		"before_save": "st_automation.api.salary_slip.before_save",

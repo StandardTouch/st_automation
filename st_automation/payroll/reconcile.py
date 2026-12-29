@@ -45,7 +45,13 @@ def period_state(company, start_date, end_date):
 		status = "processing"
 	else:
 		status = next((s for s in _ORDER if s in statuses), "ready")
+	# A run prepared for everybody. Later runs beside it are supplementary.
+	mains = [r for r in runs if r["run_type"] != "Supplementary" and r["total_processed"]]
+	have_slip = {r["employee"] for r in live}
 	return {
+		"main_entry": mains[0]["name"] if mains else None,
+		"main_completed": bool(mains) and all(r["status"] in ("payroll_completed", "payment_completed") for r in mains),
+		"failed": {f["employee"]: f for r in runs for f in r.pop("failed") if f["employee"] not in have_slip},
 		"company": company,
 		"start_date": str(period["start"]),
 		"end_date": str(period["end"]),
@@ -95,8 +101,8 @@ def report_row(s, precision=2):
 			issues.append("Loan deduction has no loan repayment")
 	return {
 		"salary_slip": s.name, "employee": s.employee, "employee_name": s.employee_name,
-		"payroll_entry": s.payroll_entry or None, "status": status,
-		"gross_pay": flt(s.gross_pay), "loan_repayment": loan,
+		"payroll_entry": s.payroll_entry or None, "status": status, "managed": bool(s.get("st_managed")),
+		"gross_pay": flt(s.gross_pay), "loan_repayment": loan, "regular_deduction": flt(s.total_deduction),
 		"total_deduction": round(flt(s.total_deduction) + loan, precision), "net_pay": net,
 		"held": status == "Draft" and net < 0,
 		"issue": "; ".join(issues) or None,
@@ -157,7 +163,7 @@ def _slip_rows(period, precision):
 	return [report_row(s, precision) for s in frappe.db.sql(
 		f"""select s.name, s.employee, s.employee_name, s.docstatus, s.payroll_entry, s.gross_pay,
 			s.total_deduction, {loan} as total_loan_repayment, s.net_pay,
-			pe.docstatus as entry_docstatus, je.docstatus as accrual_docstatus,
+			pe.docstatus as entry_docstatus, pe.st_managed, je.docstatus as accrual_docstatus,
 			exists(select 1 from `tabGL Entry` gl where gl.voucher_type = 'Journal Entry'
 				and gl.voucher_no = s.journal_entry and gl.is_cancelled = 0) as accrual_posted,
 			{unpaid} as loans_without_repayment
@@ -172,7 +178,7 @@ def _slip_rows(period, precision):
 
 def _runs(period, live, precision):
 	entries = frappe.db.sql(
-		"""select pe.name, pe.docstatus, pe.status, pe.st_managed, pe.st_run_type, pe.start_date, pe.end_date,
+		"""select pe.name, pe.docstatus, pe.status, pe.st_managed, pe.st_run_type, pe.start_date, pe.end_date, pe.creation, pe.st_failed,
 			(select sum(a.debit_in_account_currency) from `tabJournal Entry Account` a
 				join `tabJournal Entry` j on j.name = a.parent
 				where j.docstatus = 1 and j.voucher_type in ('Bank Entry', 'Cash Entry')
@@ -189,7 +195,8 @@ def _runs(period, live, precision):
 		status = run_status(e, rows, e.paid, precision)
 		runs.append({
 			"name": e.name, "managed": bool(e.st_managed), "run_type": e.st_run_type or "Legacy",
-			"start_date": str(e.start_date), "end_date": str(e.end_date),
+			"start_date": str(e.start_date), "end_date": str(e.end_date), "created_on": str(e.creation),
+			"failed": [{**f, "payroll_entry": e.name} for f in json.loads(e.st_failed or "[]")],
 			"document_status": "Submitted" if e.docstatus else "Draft",
 			"status": status, "status_label": LABELS[status], **totals(rows, precision),
 		})

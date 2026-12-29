@@ -146,7 +146,7 @@ def reset():
 		for child in set(child_of(doctype)):
 			frappe.db.sql(f"delete c from `tab{child}` c join `tab{doctype}` p on p.name = c.parent where p.company in %s", (companies,))
 	for doctype in (
-		"Salary Slip", "Payroll Entry", "Journal Entry", "GL Entry", "Payment Ledger Entry", "Additional Salary", "Salary Structure Assignment",
+		"Payroll Exclusion", "Salary Slip", "Payroll Entry", "Journal Entry", "GL Entry", "Payment Ledger Entry", "Additional Salary", "Salary Structure Assignment",
 		"Loan Demand", "Loan Interest Accrual", "Loan Repayment", "Loan Disbursement", "Loan Repayment Schedule",
 		"Process Loan Demand", "Process Loan Interest Accrual", "Loan", "Employee",
 	):
@@ -177,7 +177,7 @@ def assign(name, base, company=COMPANY, structure=None, from_date=None):
 	return a.name
 
 
-def loan(applicant, amount=120000, periods=12, first_due=None, posted=True, sanctioned=None):
+def loan(applicant, amount=120000, periods=12, first_due=None, posted=True, sanctioned=None, rate=12):
 	"""Disbursed a month before the first instalment, by default last month. `posted` simulates
 	the daily scheduler up to today; without it Lending has not raised any demand yet."""
 	paid_out = str(add_months(first_due, -1)) if first_due else month(-1)[0]
@@ -185,7 +185,7 @@ def loan(applicant, amount=120000, periods=12, first_due=None, posted=True, sanc
 	doc = frappe.get_doc({
 		"doctype": "Loan", "applicant_type": "Employee", "applicant": applicant, "company": COMPANY, "loan_product": PRODUCT,
 		"loan_amount": sanctioned or amount, "repayment_method": "Repay Over Number of Periods", "repayment_periods": periods,
-		"repayment_start_date": first_due, "posting_date": paid_out, "rate_of_interest": 12, "repay_from_salary": 1,
+		"repayment_start_date": first_due, "posting_date": paid_out, "rate_of_interest": rate, "repay_from_salary": 1,
 	}).insert()
 	doc.submit()
 	disburse(doc.name, amount, paid_out, first_due)
@@ -210,6 +210,15 @@ def post_loan(name):
 	# Instalments first: penalties for passed days need them.
 	process_daily_loan_demands(nowdate(), PRODUCT, name)
 	process_loan_interest_accrual_for_loans(add_days(nowdate(), -1), PRODUCT, name, company=COMPANY)
+	frappe.db.commit()
+
+
+def complete(entry):
+	"""Finish a run as official submission will: HRMS submits the slips and books the salary accrual."""
+	from st_automation.payroll.extensions import service
+
+	with service():
+		frappe.get_doc("Payroll Entry", entry).submit_salary_slips()
 	frappe.db.commit()
 
 

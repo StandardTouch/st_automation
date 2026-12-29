@@ -149,7 +149,7 @@ class TestUserPermissions(AccessCase):
 		fx.set_roles("accounts", "Accounts Manager", "HR User")
 		self.allow("accounts", "Company", COMPANY)
 		with as_user("accounts"):
-			self.assertEqual({a for a in access.ROLES if access.can(a)}, {"view", "prepare", "view_loans"})
+			self.assertEqual({a for a in access.ROLES if access.can(a)}, {"view", "prepare", "view_loans", "view_exclusions"})
 			self.denied(lambda: self.preview(company=OTHER))
 			self.assertEqual(self.generate()["created"], 1)
 			self.assertFalse(access.can("submit"))

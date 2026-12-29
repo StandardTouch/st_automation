@@ -9,6 +9,10 @@ HR Operations prepares payroll through the native HRMS documents. A Payroll Entr
 | `period.py` | The one rule for payroll periods |
 | `eligibility.py` | Who is payable, and the snapshot that confirms it |
 | `drafts.py` | Calculates and stores draft salary slips, detects changed amounts |
+| `corrections.py` | Exclude, re-include and recalculate employees of a payroll under review |
+| `exclusions.py` | The Payroll Exclusion records and the history of one employee |
+| `review.py` | Rows, counts, payable totals and pending list of the review screen |
+| `readiness.py` | Who can work with payroll and why not (report Payroll Permission Readiness) |
 | `jobs.py` | Runs `drafts.generate` in a background worker for expensive runs |
 | `reconcile.py` | Status, totals and issues, always read from the documents |
 | `extensions.py`, `guards.py` | Controller extensions and document events (see `hooks.py`) |
@@ -43,7 +47,8 @@ Penalties for days that have not passed are never included.
 ## Confirmations
 
 1. **Eligibility snapshot** (`eligibility.snapshot_of`): company, period, who is included, with which
-   assignment, who is excluded, and which slips exist. Required to prepare drafts.
+   assignment, who lacks a structure, who was excluded by hand, and which slips exist. Required to
+   prepare drafts and for every exclusion, re-inclusion and recalculation.
 2. **Calculation snapshot** (`reconcile.calculation_snapshot`): the amounts of every slip as reviewed.
    Official submission must receive the value the reviewer saw.
 3. **`drafts.changed_amounts(payroll_entry)`**: calculates every draft again and lists the differences.
@@ -62,6 +67,8 @@ Roles decide the action, User Permissions decide the records.
 | See payroll, totals and salary slips | yes | yes | yes | yes | yes |
 | Prepare the main payroll | yes | yes | yes | no | yes |
 | Prepare a supplementary payroll | no | yes | yes | no | yes |
+| Exclude and re-include employees | no | yes | yes | no | yes |
+| See remarks and exclusion history | no | yes | yes | yes | yes |
 | See employee loans | no | yes | yes | yes | yes |
 | Submit officially (switched off) | no | no | yes | no | yes |
 
@@ -78,16 +85,57 @@ Roles decide the action, User Permissions decide the records.
   Loan Manager role together with HR User or HR Manager. Creating and disbursing in one step saves both
   documents or none.
 
+The report **Payroll Permission Readiness** (System Manager) shows for each payroll user and company which
+of these actions work, which User Permission stands in the way, and what an administrator could review.
+It asks the same functions as the endpoints, shows no amounts and changes nothing.
+
+## Exclusions
+
+`Payroll Exclusion` holds one record for each time an employee is left out of a company and month: who,
+when, why, the original run and slip, and how it ended. An open record (`Excluded` or `Supplementary
+Drafted`) has a unique `active_key`, so the database refuses a second one. Records are written by this
+package only. Nobody can edit, delete or rename them, including a System Manager.
+
+- **Before drafts**: the employee is skipped by `drafts.generate`. If everybody is excluded, no Payroll
+  Entry is made.
+- **Draft slip**: the slip is discarded with the native `discard()` and stays as a cancelled record. It
+  is in no total, cannot be submitted and does not block a new slip. A draft that was not prepared here,
+  and a submitted slip, are refused.
+- **Re-inclusion**, until the first slip of the period is submitted: everything is checked again and a new
+  slip is calculated. If the original run was made for the employee, the slip goes back into it. Otherwise
+  the employee gets a linked run. A cancelled slip is never used again. A result that is still negative is
+  stored and held.
+- **Recalculation** replaces a draft only if an amount changed.
+- **Supplementary payroll**, after every main run is completed: only the selected employees, in a run
+  linked to the main one by `st_original_entry`. The exclusion becomes `Supplementary Drafted` and stays
+  open. Only official submission may set `Resolved`.
+
+Each change takes the company lock, needs the current snapshot, and is saved completely or not at all.
+While a background run is active, changes are refused. A queued run carries its snapshot, so it can never
+bring back an employee who was excluded meanwhile. Outside this package, a new Salary Slip for an excluded
+employee is refused as well (`exclusions.refuse_excluded`).
+
+**Why the excluded employee stays in the `employees` table of the Payroll Entry.** That table belongs to a
+submitted document and says for whom the run was made. HRMS uses it to create slips, to check attendance and to count
+employees. Accrual, bank entry and submission read the salary slips of the run, and a cancelled slip is not
+among them. HRMS also deletes all linked slips when an entry is cancelled, so
+`ManagedPayrollEntry.get_linked_salary_slips` leaves cancelled slips out and the record survives.
+
+Loans, demands, penalties, attendance, assignments, incentives and the ledger are never changed by any of
+these actions.
+
 ## Background runs
 
 `jobs.needed` estimates the time from the number of employees and loans. Longer runs go to the `long`
 queue, so a worker for that queue must be running. The worker checks the user, roles, User Permissions,
 snapshot and lock again. All drafts are saved in one transaction at the end: a failed or killed job has
-saved nothing and can be started again.
+saved nothing and can be started again. Without a worker the page says that the run is waiting, and the
+waiting run can be cancelled.
 
 ## Tests
 
     bench --site <disposable site> run-tests --module st_automation.tests.test_payroll_integration
 
-Also `test_payroll_access`, `test_payroll_loans` and `test_payroll_review`. They delete payroll data of two
+Also `test_payroll_access`, `test_payroll_loans`, `test_payroll_lending`, `test_payroll_review`,
+`test_payroll_exclusions` and `test_payroll_supplementary`. They delete payroll data of two
 test companies and run only when the site configuration has `"st_payroll_disposable_site": 1`.

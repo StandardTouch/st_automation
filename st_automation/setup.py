@@ -226,6 +226,15 @@ def setup_custom_fields():
 				"read_only": 1,
 				"no_copy": 1,
 			},
+			{
+				"fieldname": "st_failed",
+				"label": "Employees Not Calculated",
+				"fieldtype": "Long Text",
+				"insert_after": "st_original_entry",
+				"read_only": 1,
+				"hidden": 1,
+				"no_copy": 1,
+			},
 		],
 		"Salary Slip": [
 			{

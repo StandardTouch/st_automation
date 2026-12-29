@@ -42,7 +42,9 @@ export function buildNavSections(userProfile) {
       visible: canViewPayroll || isEmployee,
       items: [
         { id: 'payroll-command', label: 'Payroll Overview', icon: DollarSign, visible: canViewPayroll },
-        { id: 'run-payroll', label: 'Run Monthly Payroll', icon: PlayCircle, visible: isHR, badge: 'Wizard' },
+        userProfile?.can_prepare_payroll === false
+          ? { id: 'run-payroll', label: 'Payroll Review', icon: PlayCircle, visible: canViewPayroll }
+          : { id: 'run-payroll', label: 'Run Monthly Payroll', icon: PlayCircle, visible: canViewPayroll, badge: 'Wizard' },
         { id: 'salary-structures', label: 'Salary Structures', icon: Layers, visible: isHR },
         { id: 'loans', label: 'Loans & Advances', icon: CreditCard, visible: canViewLoans && FEATURES.loans, badge: isHR ? '3-Step' : undefined },
         { id: 'salary-slips', label: canViewPayroll ? 'Salary Slips' : 'My Salary Slips', icon: Banknote, visible: canViewPayroll || isEmployee },
