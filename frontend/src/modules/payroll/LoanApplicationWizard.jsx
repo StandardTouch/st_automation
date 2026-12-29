@@ -200,7 +200,7 @@ export function LoanApplicationWizard({ isOpen, onClose, onCreateLoan, onDisburs
                 className="w-full bg-gray-50 dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-4 py-2.5 text-sm text-brand-black dark:text-slate-50 font-bold focus:outline-none focus:border-accent"
               />
               <p className="mt-1 text-label text-brand-grey">
-                Can be in the past for an existing loan. Monthly deductions always begin from the next payroll cycle, never backdated.
+                Can be in the past for an existing loan. The first instalment is due the month after this date. Instalments that are already overdue are all deducted in the next payroll.
               </p>
             </div>
 

@@ -363,6 +363,7 @@ def quick_add_incentive(employee, amount, salary_component=None, payroll_date=No
 		# Create Additional Salary document
 		doc = frappe.new_doc("Additional Salary")
 		doc.employee = employee
+		doc.company = frappe.db.get_value("Employee", employee, "company")
 		doc.salary_component = salary_component
 		doc.amount = amt
 		doc.payroll_date = payroll_date
@@ -451,6 +452,7 @@ def bulk_add_incentives(incentives):
 			try:
 				doc = frappe.new_doc("Additional Salary")
 				doc.employee = emp
+				doc.company = frappe.db.get_value("Employee", emp, "company")
 				doc.salary_component = comp
 				doc.amount = amt
 				doc.payroll_date = pdate
@@ -591,13 +593,16 @@ def _new_employee_loan(emp_data, amount, tenure, moratorium, monthly_repayment_a
 	"""An unsaved Loan. Accounts and interest come from the Loan Product, as in Lending."""
 	company = emp_data.company
 	loan_product = loan_product or frappe.db.get_value("Loan Product", {"company": company, "is_term_loan": 1, "disabled": 0})
-	product = frappe.db.get_value("Loan Product", loan_product, ["company", "is_term_loan"], as_dict=True) if loan_product else None
+	product = frappe.db.get_value("Loan Product", loan_product, ["company", "is_term_loan", "maximum_loan_amount"], as_dict=True) if loan_product else None
 	if not product:
 		frappe.throw(f"Create a term loan Loan Product for {company} first.")
 	if product.company != company:
 		frappe.throw(f"Loan Product {loan_product} belongs to {product.company}, the employee to {company}.")
 	if not product.is_term_loan:
 		frappe.throw(f"Loan Product {loan_product} is not a term loan, so it cannot be repaid from salary.")
+	# Lending checks this only on a Loan Application.
+	if safe_float(product.maximum_loan_amount) and amount > safe_float(product.maximum_loan_amount):
+		frappe.throw(f"The maximum of Loan Product {loan_product} is {frappe.utils.fmt_money(product.maximum_loan_amount, currency=frappe.get_cached_value('Company', company, 'default_currency'))}.")
 	loan = frappe.new_doc("Loan")
 	loan.update({
 		"applicant_type": "Employee",
@@ -702,11 +707,11 @@ def exclude_employees(company, start_date, end_date, employees, reason, remarks=
 
 
 @frappe.whitelist(methods=["POST"])
-def discard_old_drafts(company, start_date, end_date, snapshot=None):
-	"""Cancel draft payrolls of the period that were made outside HR Operations. They stay as records."""
+def discard_old_payroll(company, start_date, end_date, snapshot=None):
+	"""Cancel payroll of the period that was made outside HR Operations and never booked. It stays as a record."""
 	return _correction(
-		lambda: corrections.discard_old_drafts(company, start_date, end_date, snapshot),
-		lambda n: f"{n} old draft salary slip(s) discarded. You can prepare this payroll now.", (company, start_date, end_date))
+		lambda: corrections.discard_old_payroll(company, start_date, end_date, snapshot),
+		lambda slips: f"{len(slips)} old salary slip(s) discarded. You can prepare this payroll now.", (company, start_date, end_date))
 
 
 @frappe.whitelist()

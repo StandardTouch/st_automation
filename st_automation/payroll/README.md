@@ -177,6 +177,13 @@ Also `test_payroll_access`, `test_payroll_loans`, `test_payroll_lending`, `test_
 `test_payroll_exclusions`, `test_payroll_supplementary` and `test_payroll_submission`. They delete payroll data of two
 test companies and run only when the site configuration has `"st_payroll_disposable_site": 1`.
 
+## Discarding old payroll
+
+`corrections.discard_old_payroll` cancels salary slips and Payroll Entries of a month that were made outside
+HR Operations and never reached accounting. Submitted slips need an HR Manager or System Manager, and the
+loan repayments booked with them are cancelled through Lending. It refuses as a whole when a run has an
+accounting entry or a loan has a later repayment. Nothing is deleted.
+
 ## Test mode
 
 `st_payroll_test_mode: 1` in the site config lets every past and future month be prepared and submitted.

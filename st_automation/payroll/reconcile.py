@@ -59,9 +59,7 @@ def period_state(company, start_date, end_date):
 		"main_completed": bool(mains) and not open_mains,
 		# Not prepared here, so it cannot be submitted here, and a supplementary payroll has to wait for it.
 		"main_blocked": next((r["name"] for r in open_mains if not r["managed"]), None),
-		# Runs made elsewhere that hold nothing but drafts of this month: `corrections.discard_old_drafts`.
-		"old_drafts": [r["name"] for r in runs if not r["managed"] and r["status"] == "drafts_generated"
-			and getdate(r["start_date"]) >= period["start"] and getdate(r["end_date"]) <= period["end"]],
+		"old_payroll": _old_payroll(rows, runs, period),
 		"failed": {f["employee"]: f for r in runs for f in r.pop("failed") if f["employee"] not in have_slip},
 		"company": company,
 		"start_date": str(period["start"]),
@@ -76,6 +74,17 @@ def period_state(company, start_date, end_date):
 		**totals(live, precision),
 		"calculation_snapshot": calculation_snapshot(live),
 	}
+
+
+def _old_payroll(rows, runs, period):
+	"""What `corrections.discard_old_payroll` can clear: runs and loose slips of this month that were made
+	elsewhere and never reached accounting. A run with one booked slip is left to Finance as a whole."""
+	inside = lambda r: getdate(r["start_date"]) >= period["start"] and getdate(r["end_date"]) <= period["end"]  # noqa: E731
+	live = [r for r in rows if r["status"] != "Cancelled"]
+	touched = {r["payroll_entry"] for r in live if r["booked"] or not inside(r)}
+	old = [r["name"] for r in runs if not r["managed"] and r["total_processed"] and inside(r) and r["name"] not in touched]
+	slips = [r for r in live if (r["payroll_entry"] in old if r["payroll_entry"] else inside(r) and not r["booked"])]
+	return {"runs": old, "slips": [r["salary_slip"] for r in slips], "submitted": sum(r["status"] == "Submitted" for r in slips)} if slips else None
 
 
 def calculation_snapshot(rows):
@@ -116,6 +125,8 @@ def report_row(s, precision=2):
 		"total_deduction": round(flt(s.total_deduction) + loan, precision), "net_pay": net,
 		"held": status == "Draft" and net < 0,
 		"issue": "; ".join(issues) or None,
+		"booked": bool(s.get("accrual_docstatus") == 1 or s.get("accrual_posted")),
+		"start_date": str(s.get("start_date") or ""), "end_date": str(s.get("end_date") or ""),
 	}
 
 
@@ -175,7 +186,7 @@ def _slip_rows(period, precision):
 		and ifnull(lr.docstatus, 0) != 1)""" if lending else "0"
 	loan = "s.total_loan_repayment" if lending else "0"
 	return [report_row(s, precision) for s in frappe.db.sql(
-		f"""select s.name, s.employee, s.employee_name, s.docstatus, s.payroll_entry, s.gross_pay,
+		f"""select s.name, s.employee, s.employee_name, s.docstatus, s.payroll_entry, s.start_date, s.end_date, s.gross_pay,
 			s.total_deduction, {loan} as total_loan_repayment, s.net_pay,
 			pe.docstatus as entry_docstatus, pe.st_managed, je.docstatus as accrual_docstatus,
 			exists(select 1 from `tabGL Entry` gl where gl.voucher_type = 'Journal Entry'

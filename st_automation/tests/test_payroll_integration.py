@@ -440,30 +440,110 @@ class TestReconciliation(PayrollCase):
 		extra.insert(ignore_permissions=True)
 		frappe.db.commit()
 		ledger = frappe.db.count("GL Entry")
-		discard = lambda s: api.discard_old_drafts(COMPANY, *self.period, s)  # noqa: E731
+		discard = lambda s: api.discard_old_payroll(COMPANY, *self.period, s)  # noqa: E731
 
 		before = self.preview()
-		self.assertEqual(set(before["payroll"]["old_drafts"]), {entry.name, half.name})
+		self.assertEqual(set(before["payroll"]["old_payroll"]["runs"]), {entry.name, half.name})
 		self.assertEqual(discard("stale")["status"], "error")
 		answer = discard(before["snapshot"])
 		self.assertEqual(answer["status"], "success", answer["message"])
 
 		state = answer["data"]["payroll"]
-		self.assertEqual((state["main_blocked"], state["old_drafts"], state["total_processed"]), (None, [], 0))
+		self.assertEqual((state["main_blocked"], state["old_payroll"], state["total_processed"]), (None, None, 0))
 		self.assertEqual({frappe.db.get_value("Salary Slip", s.name, "docstatus") for s in [*slips, extra]}, {2})
 		self.assertEqual({frappe.db.get_value("Payroll Entry", e, "docstatus") for e in (entry.name, half.name)}, {2})
 		self.assertEqual(frappe.db.count("GL Entry"), ledger)
 		self.assertEqual(self.generate()["draft_count"], 2)
-		self.assertIn("no old draft payroll", discard(self.preview()["snapshot"])["message"])  # never the managed run
+		self.assertIn("no old payroll", discard(self.preview()["snapshot"])["message"])  # never the managed run
 
-	def test_an_old_run_with_a_submitted_slip_is_not_discarded(self):
-		_entry, slips = self.legacy_entry([fx.employee("A"), fx.employee("B")])
-		frappe.db.set_value("Salary Slip", slips[0].name, "docstatus", 1)
+	def discard_old(self, ok=True):
+		r = api.discard_old_payroll(COMPANY, *self.period, self.preview()["snapshot"])
+		self.assertEqual(r["status"], "success" if ok else "error", r["message"])
+		return r["data"]["payroll"] if ok else r["message"]
+
+	def test_old_submitted_slips_give_their_loan_repayment_back(self):
+		"""What the former code left: submitted slips, booked repayments, no salary accounting."""
+		who = fx.employee("A")
+		self.period = fx.month(-1)
+		loan = fx.loan(who, first_due=self.period[1])
+		_entry, slips = self.legacy_entry([who, fx.employee("B")])
+		slips[0].submit()
+		loose = self.native_slip(fx.employee("Loose")).insert()  # belongs to no run at all
+		loose.submit()
 		frappe.db.commit()
-		p = self.preview()
-		self.assertEqual(p["payroll"]["old_drafts"], [])
-		self.assertEqual(api.discard_old_drafts(COMPANY, *self.period, p["snapshot"])["status"], "error")
-		self.assertEqual(frappe.db.get_value("Salary Slip", slips[1].name, "docstatus"), 0)
+		repayment = frappe.db.get_value("Salary Slip Loan", {"parent": slips[0].name}, "loan_repayment_entry")
+		self.assertEqual(frappe.db.get_value("Loan Repayment", repayment, "docstatus"), 1)
+		paid = frappe.db.get_value("Loan", loan, "total_principal_paid")
+		self.assertGreater(paid, 0)
+		self.assertEqual(self.preview()["payroll"]["old_payroll"]["submitted"], 2)
+
+		with as_user("payroll"):
+			self.assertRaises(frappe.PermissionError, api.discard_old_payroll, COMPANY, *self.period, self.preview()["snapshot"])
+		with as_user("hr"):
+			state = self.discard_old()
+		self.assertEqual((state["total_processed"], state["old_payroll"]), (0, None))
+		self.assertEqual(frappe.db.get_value("Loan Repayment", repayment, "docstatus"), 2)
+		self.assertEqual(frappe.db.get_value("Loan", loan, "total_principal_paid"), 0)
+		self.assertFalse(frappe.db.count("GL Entry", {"voucher_no": repayment, "is_cancelled": 0}))
+
+		r = self.generate()
+		self.assertEqual((r["draft_count"], r["failed"]), (3, []))
+		self.assertGreater(next(x for x in r["rows"] if x["employee"] == who)["loan_repayment"], 0)  # due again
+		seen = api.get_payroll_confirmation(r["payroll_entry"])["data"]
+		answer = api.submit_payroll(r["payroll_entry"], seen["snapshot"], 1)
+		self.assertEqual(answer["status"], "success", answer["message"])
+		self.assertEqual(self.preview()["payroll"]["status"], "payroll_completed")
+
+	def submit_run(self, entry):
+		seen = api.get_payroll_confirmation(entry)
+		self.assertEqual(seen["status"], "success", seen.get("message"))
+		answer = api.submit_payroll(entry, seen["data"]["snapshot"], 1)
+		self.assertEqual(answer["status"], "success", answer["message"])
+
+	def test_supplementary_runs_survive_the_discarded_main_payroll(self):
+		"""An old payroll with one loose slip, a submitted and a draft supplementary payroll beside it."""
+		self.period = fx.month(-1)
+		loose = self.native_slip(fx.employee("Old")).insert()
+		loose.submit()
+		fx.employee("Second")
+		frappe.db.commit()
+		first = self.generate()
+		self.submit_run(first["payroll_entry"])
+		fx.employee("Third")
+		frappe.db.commit()
+		draft = self.generate()["payroll_entry"]
+
+		state = self.discard_old()
+		self.assertEqual((state["old_payroll"], state["main_blocked"], state["submitted_count"], state["draft_count"]), (None, None, 1, 1))
+		new = self.generate()["payroll_entry"]
+		for entry in dict.fromkeys((new, draft)):
+			self.submit_run(entry)
+		state = self.preview()["payroll"]
+		self.assertEqual((state["status"], state["submitted_count"]), ("payroll_completed", 3))
+
+	def test_old_payroll_with_a_later_repayment_is_kept(self):
+		who = fx.employee("A")
+		fx.loan(who, first_due=fx.month(-1)[1])
+		self.period = fx.month(-1)
+		_entry, slips = self.legacy_entry([who])
+		slips[0].submit()
+		later = self.native_slip(who, fx.month(0)).insert()
+		later.submit()
+		frappe.db.commit()
+		self.assertIn("later repayment", self.discard_old(ok=False))
+		self.assertEqual(frappe.db.get_value("Salary Slip", slips[0].name, "docstatus"), 1)
+
+	def test_booked_old_payroll_is_kept(self):
+		people = [fx.employee("A"), fx.employee("B")]
+		entry, slips = self.legacy_entry(people)
+		slips[0].submit()
+		frappe.db.set_value("Payroll Entry", entry.name, {"docstatus": 1, "status": "Submitted"})
+		entry.reload()
+		entry.make_accrual_jv_entry([frappe.get_doc("Salary Slip", slips[0].name)])
+		frappe.db.commit()
+		self.assertIsNone(self.preview()["payroll"]["old_payroll"])
+		self.assertIn("no old payroll", self.discard_old(ok=False))
+		self.assertEqual([frappe.db.get_value("Salary Slip", s.name, "docstatus") for s in slips], [1, 0])
 
 	def test_drafts_of_every_run_stay_visible(self):
 		fx.employee("A")

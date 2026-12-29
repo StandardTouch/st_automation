@@ -175,7 +175,9 @@ export function LoanDetailModal({ loanId, canDisburse = false, onClose, onRefres
                           <td className="px-4 py-2.5 font-medium text-brand-black dark:text-slate-50">{formatDate(row.payment_date)}</td>
                           <td className="px-4 py-2.5 text-brand-grey">{formatCurrency(row.total_payment)}</td>
                           <td className="px-4 py-2.5 text-right">
-                            {row.is_paid ? (
+                            {!row.total_payment ? (
+                              <span className="text-xs text-brand-grey">Moratorium</span>
+                            ) : row.is_paid ? (
                               <span className="text-xs font-semibold text-emerald-600"><CheckCircle2 className="h-4 w-4 inline" aria-hidden="true" /> Paid</span>
                             ) : (
                               <span className="text-xs text-brand-grey">Pending</span>
