@@ -139,11 +139,12 @@ export function SubmitDialog({ run, periodLabel, onSubmit, onRecalculate, onRevi
             <h4 className="font-bold text-brand-black dark:text-slate-50">Accounting preview</h4>
             <Ledger caption="Salary accrual" lines={c.accounting.accrual} format={format} />
             {c.accounting.loans.length > 0 && <Ledger caption="Loan repayments" lines={c.accounting.loans} format={format} />}
+            {c.accounting.loans.length > 0 && <p>Lending also books interest and instalments of these loans that fall due by the period end and are not posted yet. The result lists them.</p>}
           </section>
         )}
         {c && (
           <>
-            <Employees title={`Employees to submit (${c.employees.length})`} rows={c.employees} render={(r) => `Gross ${format(r.gross_pay)}, deductions ${format(r.deductions)}, loan ${format(r.loan_repayment)}, net ${format(r.net_pay)}`} />
+            <Employees title={`Employees to submit (${c.employees.length})`} rows={c.employees} render={(r) => `Gross ${format(r.gross_pay)}, deductions ${format(r.deductions)}, loan ${format(r.loan_repayment)}, net ${format(r.net_pay)}${r.withheld ? '. Withheld: booked, but left out of the normal salary payment' : ''}`} />
             <Employees title={`Employees not paid in this payroll (${c.excluded.length})`} rows={c.excluded} render={(r) => r.reason} />
           </>
         )}
@@ -202,17 +203,17 @@ export function SubmissionHistoryDialog({ submissions, payroll, onOpen, onClose 
 function Payslips({ payslips: p, onRetry }) {
   const [busy, setBusy] = useState(false);
   if (!p.enabled) return <p>Payslip emails are switched off in Payroll Settings.</p>;
-  const parts = [[p.sent, 'sent'], [p.queued, 'waiting to be sent'], [p.waiting, 'being prepared'], [p.failed, 'failed'], [p.no_address, 'without an email address']].filter(([n]) => n);
+  const parts = [[p.sent, 'sent'], [p.queued, 'waiting to be sent'], [p.waiting, p.lost ? 'not sent because the background job stopped' : 'being prepared'], [p.failed, 'failed'], [p.unclear, 'with an unclear result'], [p.no_address, 'without an email address']].filter(([n]) => n);
   return (
     <div className="space-y-2">
       <p>Payslip emails: {parts.map(([n, text]) => `${n} ${text}`).join(', ') || 'none'}.</p>
       {p.problems.length > 0 && (
         <div role="alert" className={`${warning} space-y-2`}>
-          <p>The payroll is submitted and correct. Only these payslip emails were not sent:</p>
+          <p>The payroll is submitted and correct. Only these payslip emails need attention:</p>
           <ul className="list-disc pl-5">{p.problems.map((x) => <li key={x.employee_name}>{x.employee_name}: {x.reason}</li>)}</ul>
         </div>
       )}
-      {p.can_retry && <Button size="sm" variant="secondary" isLoading={busy} onClick={async () => { setBusy(true); try { await onRetry(); } finally { setBusy(false); } }}>Send Payslips Again</Button>}
+      {p.can_retry && <Button size="sm" variant="secondary" isLoading={busy} onClick={async () => { setBusy(true); try { await onRetry(); } finally { setBusy(false); } }}>Send Missing Payslips</Button>}
     </div>
   );
 }
@@ -265,6 +266,12 @@ export function SubmissionResult({ submission: s, page, pending, onViewSlips, on
           {d.ledger.map((l) => <Ledger key={l.voucher_type} caption={l.voucher_type === 'Journal Entry' ? 'Salary accrual' : 'Loan repayments'} lines={l.lines} format={format} />)}
           {d.documents['Journal Entry'] && <Documents title="Accounting Entries" doctype="Journal Entry" rows={d.documents['Journal Entry']} canOpen={d.can_open['Journal Entry']} format={format} />}
           {d.documents['Loan Repayment'] && <Documents title="Loan Repayments" doctype="Loan Repayment" rows={d.documents['Loan Repayment']} canOpen={d.can_open['Loan Repayment']} format={format} />}
+          {Object.entries(d.loan_documents || {}).filter(([, names]) => names.length).map(([doctype, names]) => (
+            <details key={doctype} className={box}>
+              <summary className="cursor-pointer px-4 py-3 font-bold text-brand-black dark:text-slate-50">{doctype} raised with this payroll ({names.length})</summary>
+              <p className="border-t border-gray-200 dark:border-slate-700 px-4 py-2 max-h-60 overflow-y-auto">{names.join(', ')}</p>
+            </details>
+          ))}
         </>
       )}
       <div className="flex flex-wrap gap-2 border-t border-gray-200 dark:border-slate-700 pt-4">

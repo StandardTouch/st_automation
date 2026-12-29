@@ -351,7 +351,7 @@ describe('Official submission', () => {
     expect(result.getByRole('heading', { name: 'Payroll Submitted Successfully' })).toHaveFocus();
     expect(await result.findByText(/The payroll is submitted and correct/)).toBeInTheDocument();
     expect(await axeViolations(document.body)).toEqual([]);
-    await user.click(result.getByRole('button', { name: 'Send Payslips Again' }));
+    await user.click(result.getByRole('button', { name: 'Send Missing Payslips' }));
     expect(requests('retry_payslip_emails')).toHaveLength(1);
     await user.click(result.getByRole('button', { name: 'View Submission History' }));
     expect(await screen.findByTestId('submission-history')).toHaveTextContent('PAY-SUB-1');
