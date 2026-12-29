@@ -3,7 +3,7 @@ from frappe.utils import (
 	nowdate, getdate, cint, add_months, get_last_day
 )
 import json
-from st_automation.payroll import access, corrections, drafts, eligibility, exclusions, jobs, period, reconcile, review
+from st_automation.payroll import access, corrections, drafts, eligibility, exclusions, jobs, payslips, period, preflight, reconcile, review, submission
 from st_automation.api.utils import (
 	success_response, error_response, safe_float, safe_int
 )
@@ -38,6 +38,7 @@ def _overview(company, start_date, end_date):
 	"""Everything the payroll page shows of one period. Every change answers with it again."""
 	state, people = _period_overview(company, start_date, end_date)
 	reviewed = review.build(state, people)
+	state["submission"] = preflight.availability(state, reviewed)
 	people.pop("exclusions")  # complete records, with remarks not everybody may read
 	return {
 		"company": company,
@@ -48,9 +49,10 @@ def _overview(company, start_date, end_date):
 		"pending_count": len(people["pending"]),
 		"payroll": state,
 		"review": reviewed,
-		"actions": {a: access.can(a) for a in ("prepare", "exclude", "prepare_supplementary", "view_exclusions", "view_loans")},
+		"actions": {a: access.can(a) for a in ("prepare", "exclude", "prepare_supplementary", "view_exclusions", "view_loans", "submit")},
 		"exclusion_reasons": exclusions.reasons(),
 		"job": jobs.state(company),
+		"submissions": submission.history(company, start_date, end_date),
 	}
 
 
@@ -672,7 +674,7 @@ def get_payroll_progress(company):
 def cancel_payroll_job(company):
 	"""Take back a background run that is still waiting for a worker."""
 	access.require_payroll("prepare", company)
-	return _correction(lambda: jobs.cancel(company), lambda _: "The waiting payroll run was cancelled. No salary slip was saved.")
+	return _correction(lambda: jobs.cancel(company), lambda _: "The waiting payroll run was cancelled. Nothing was changed.")
 
 
 def _correction(change, message, overview=None):
@@ -744,6 +746,7 @@ def get_exclusion_history(company, start_date, end_date, employee):
 def _run_result(company, start_date, end_date, outcome=None):
 	"""What the review screen shows. Always read back from the documents."""
 	state, people = _period_overview(company, start_date, end_date)
+	state["submission"] = preflight.availability(state, review.build(state, people))
 	return {**state, "successful": state["rows"], "failed": [], "pending_count": len(people["pending"]), **(outcome or {})}
 
 
@@ -784,25 +787,63 @@ def run_payroll_and_report(company, start_date, end_date, cost_center=None, elig
 
 
 @frappe.whitelist()
-def submit_payroll(payroll_entry_id):
-	"""Official submission. Refused for now, always with the reason.
-
-	The former version submitted slips one by one, kept half-submitted ones after an error and
-	marked the Payroll Entry as submitted without any salary accrual. It is replaced by one
-	atomic submission in a later phase and must not be used until then.
-	"""
-	access.require("submit")
-	if not frappe.db.exists("Payroll Entry", payroll_entry_id):
-		return error_response(f"Payroll Entry {payroll_entry_id} not found.")
-	entry = frappe.get_doc("Payroll Entry", payroll_entry_id)
-	access.require_document("submit", entry)
-	access.require_payroll("submit", entry.company)
+def get_payroll_confirmation(payroll_entry_id):
+	"""What the official submission of this run would do, what stands in its way, and the snapshot to confirm."""
 	try:
-		period.month(entry.start_date, entry.end_date)
-	except frappe.ValidationError as e:
-		return error_response(_reason(e, ""))
-	slips = [{"status": "Draft"}] if frappe.db.exists("Salary Slip", {"payroll_entry": payroll_entry_id, "docstatus": 0}) else []
-	return error_response(reconcile.submission_state(entry.start_date, slips)["reason"])
+		return success_response(preflight.confirmation(payroll_entry_id))
+	except frappe.PermissionError:
+		raise
+	except Exception as e:
+		return error_response(_reason(e, "The payroll could not be checked."), e)
+	finally:
+		frappe.db.rollback()
+
+
+@frappe.whitelist()
+def submit_payroll(payroll_entry_id, snapshot=None, confirmed=0):
+	"""Official submission: salary slips, loan repayments and accounting together, or nothing.
+
+	`snapshot` comes from `get_payroll_confirmation`. The amounts are never taken from the browser.
+	See st_automation/payroll/submission.py.
+	"""
+	try:
+		preflight.require(payroll_entry_id)
+		if not cint(confirmed):
+			frappe.throw("Confirm that you have reviewed the selected employees, deductions and net payable amount.")
+		started = submission.start(payroll_entry_id, snapshot)
+		if started["job"]:
+			return success_response(started, message="The official submission runs in the background.")
+		message = "This payroll was already submitted. Nothing was submitted again." if started.get("repeated") else "Payroll submitted successfully."
+		return success_response(started, message=message)
+	except frappe.PermissionError:
+		frappe.db.rollback()
+		raise
+	except Exception as e:
+		frappe.db.rollback()
+		return error_response(_reason(e, "The payroll could not be submitted. See the submission history for the result."), e)
+
+
+@frappe.whitelist()
+def get_payroll_submission(submission_id):
+	"""One submission with the documents it created."""
+	access.require("view")
+	if not frappe.db.exists("Payroll Submission", submission_id):
+		return error_response("Payroll submission not found.")
+	return success_response(submission.details(submission_id))
+
+
+@frappe.whitelist()
+def retry_payslip_emails(submission_id):
+	"""Queue payslip emails that failed. Payroll and accounting are not touched."""
+	access.require("submit")
+	try:
+		count = payslips.retry(submission_id)
+	except frappe.PermissionError:
+		raise
+	except Exception as e:
+		frappe.db.rollback()
+		return error_response(_reason(e, "The payslip emails could not be queued."), e)
+	return success_response(submission.details(submission_id), message=f"{count} payslip email(s) queued again.")
 
 
 @frappe.whitelist()

@@ -8,17 +8,16 @@ import hashlib
 import json
 
 import frappe
-from frappe.utils import flt, formatdate, getdate, nowdate
+from frappe.utils import flt, getdate, nowdate
 
-from st_automation.payroll import access
 from st_automation.payroll.lock import is_locked
 
 LABELS = {
 	"ready": "Ready to process",
-	"drafts_generated": "Drafts generated",
+	"drafts_generated": "Draft payroll",
 	"processing": "Processing",
-	"payroll_completed": "Payroll completed",
-	"payment_completed": "Payment completed",
+	"payroll_completed": "Submitted and accounted, payment pending",
+	"payment_completed": "Paid",
 	"failed": "Failed",
 	"requires_attention": "Requires attention",
 	"empty": "No salary slips",
@@ -41,10 +40,15 @@ def period_state(company, start_date, end_date):
 	statuses = {r["status"] for r in runs} - {"empty"}
 	if unlinked or any(r["payroll_entry"] and r["payroll_entry"] not in {x["name"] for x in runs} for r in live):
 		statuses.add("requires_attention")
+	attempts = _attempts(company, period)
+	for r in runs:
+		r["status_label"] = _label(r, attempts.get(r["name"]), period["start"] <= getdate(nowdate()))
 	if is_locked(company):
 		status = "processing"
+		label = "Submission in progress" if "Processing" in attempts.values() else LABELS[status]
 	else:
 		status = next((s for s in _ORDER if s in statuses), "ready")
+		label = next((r["status_label"] for r in runs if r["status"] == status), LABELS[status])
 	# A run prepared for everybody. Later runs beside it are supplementary.
 	mains = [r for r in runs if r["run_type"] != "Supplementary" and r["total_processed"]]
 	have_slip = {r["employee"] for r in live}
@@ -56,7 +60,7 @@ def period_state(company, start_date, end_date):
 		"start_date": str(period["start"]),
 		"end_date": str(period["end"]),
 		"status": status,
-		"status_label": LABELS[status],
+		"status_label": label,
 		"runs": runs,
 		"rows": live,
 		"cancelled": [r for r in rows if r["status"] == "Cancelled"],
@@ -64,7 +68,6 @@ def period_state(company, start_date, end_date):
 		"precision": precision,
 		**totals(live, precision),
 		"calculation_snapshot": calculation_snapshot(live),
-		"submission": submission_state(period["start"], live),
 	}
 
 
@@ -137,20 +140,24 @@ def run_status(entry, rows, paid=0, precision=2):
 	return "payment_completed" if net and round(flt(paid), precision) >= net else "payroll_completed"
 
 
-def submission_state(start_date, rows):
-	"""Whether official submission is possible, and the reason shown when it is not."""
-	if not any(r["status"] == "Draft" for r in rows):
-		reason = "There are no draft salary slips to submit."
-	elif not access.can("submit"):
-		reason = "Only an HR Manager or System Manager can submit payroll officially."
-	elif getdate(start_date) > getdate(nowdate()):
-		reason = f"This period has not started. Official submission opens on {formatdate(start_date)}."
-	else:
-		reason = (
-			"Official submission is switched off until submission, accounting and loan repayments "
-			"are processed together. Drafts can be prepared and reviewed."
-		)
-	return {"allowed": False, "reason": reason}
+def _label(run, attempt, started):
+	"""Drafts say how far their review is. Everything else is named by the status itself."""
+	if run["status"] != "drafts_generated":
+		return LABELS[run["status"]]
+	if attempt == "Failed":
+		return "Submission failed"
+	if not started:
+		return LABELS["drafts_generated"]
+	return "Under review" if run["held_count"] or run["failed"] else "Ready for submission"
+
+
+def _attempts(company, period):
+	"""{payroll entry: status of its last submission attempt}. A failure is over once a draft was made again."""
+	return dict(frappe.db.sql(
+		"""select p.payroll_entry, if(p.status = 'Failed' and exists(select 1 from `tabSalary Slip` s where s.payroll_entry = p.payroll_entry
+				and s.docstatus = 0 and s.creation > p.completed_on), 'Corrected', p.status)
+		from `tabPayroll Submission` p where p.company = %s and p.start_date = %s and p.end_date = %s order by p.creation""",
+		(company, period["start"], period["end"])))
 
 
 def _slip_rows(period, precision):
@@ -198,6 +205,6 @@ def _runs(period, live, precision):
 			"start_date": str(e.start_date), "end_date": str(e.end_date), "created_on": str(e.creation),
 			"failed": [{**f, "payroll_entry": e.name} for f in json.loads(e.st_failed or "[]")],
 			"document_status": "Submitted" if e.docstatus else "Draft",
-			"status": status, "status_label": LABELS[status], **totals(rows, precision),
+			"status": status, **totals(rows, precision),
 		})
 	return runs

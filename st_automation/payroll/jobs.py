@@ -1,8 +1,8 @@
-"""Draft generation in a background worker, for runs that could outlast a web request.
+"""Draft generation and official submission in a background worker, for runs that could outlast a web request.
 
-The worker calls the same `drafts.generate`, as the user who started it: roles, User Permissions, the
-confirmed preview and the company lock are all checked again there. Drafts are saved in one
-transaction at the end, so a job either prepared everything it reports or saved nothing. The progress
+The worker calls the same `drafts.generate` or `submission.execute`, as the user who started it: roles, User
+Permissions, the confirmed snapshot and the company lock are all checked again there. Everything is saved in
+one transaction at the end, so a job either did everything it reports or saved nothing. The progress
 kept in Redis is only information. It never decides what exists: that is always read from the documents.
 """
 import frappe
@@ -40,10 +40,30 @@ def state(company):
 		# A running job holds the company lock, which the database frees when the worker dies.
 		alive = is_job_enqueued(job["id"]) and (job["status"] == "queued" or is_locked(company))
 		if not alive:
-			job = {**job, "status": "failed", "error": "The background job stopped before it finished. No salary slip was saved. Start it again."}
+			job = {**job, **(_submitted(job) or {"status": "failed", "error": "The background job stopped before it finished. No salary slip was saved. Start it again."})}
 	if job and job["status"] == "queued" and not get_workers(get_queue("long")):
 		job = {**job, "no_worker": True, "stage": "No background worker is running for long jobs, so this has not started. It starts by itself once an administrator starts one."}
 	return job
+
+
+def _submitted(job):
+	"""What the database says about the submission of a job that stopped."""
+	if not job.get("submission"):
+		return None
+	status, error = frappe.db.get_value("Payroll Submission", job["submission"], ["status", "error"])
+	if status == "Completed":
+		return {"status": "done", "stage": "Finished", "error": None}
+	return {"status": "failed", "error": error or "The background job stopped before it finished. The database undid everything, so nothing was submitted. Start it again."}
+
+
+def is_active(company):
+	job = state(company)
+	return bool(job and job["status"] in _ACTIVE)
+
+
+def works_on(company, submission):
+	job = state(company)
+	return bool(job and job["status"] in _ACTIVE and job.get("submission") == submission)
 
 
 def cancel(company):
@@ -54,24 +74,28 @@ def cancel(company):
 	queued = get_job(job["id"])
 	if queued and queued.is_started:  # a worker took it a moment ago
 		frappe.throw("The payroll run has just started and can no longer be cancelled.")
+	if job.get("submission"):
+		from st_automation.payroll import access, submission
+
+		access.require("submit")
+		submission.mark_cancelled(job["submission"])
 	_save({k: v for k, v in job.items() if k != "no_worker"}, status="cancelled", stage="Cancelled")  # `run` reads this first
 	if queued:
 		queued.delete()
 
 
 def refuse_if_active(company):
-	job = state(company)
-	if job and job["status"] in _ACTIVE:
+	if is_active(company):
 		frappe.throw(f"Payroll for {company} is already being processed. Wait for it to finish, then refresh.")
 
 
-def start(company, start_date, end_date, **request):
+def start(company, start_date, end_date, submission=None, **request):
 	with payroll_lock(f"{company} (start)"):  # two requests at once must not both pass the check
 		refuse_if_active(company)
 		job = _save({
 			"id": f"st_payroll_{frappe.generate_hash(length=12)}", "company": company, "status": "queued",
 			"start_date": str(start_date), "end_date": str(end_date), "started_by": frappe.session.user,
-			"done": 0, "total": 0, "stage": "Waiting for a background worker", "error": None, "outcome": None,
+			"kind": "submit" if submission else "prepare", "submission": submission, "done": 0, "total": 0, "stage": "Waiting for a background worker", "error": None, "outcome": None,
 		})
 		try:
 			frappe.enqueue("st_automation.payroll.jobs.run", queue="long", timeout=_TIMEOUT, job_id=job["id"], job=job, request=request)
@@ -86,16 +110,25 @@ def run(job, request):
 	last = frappe.cache.get_value(_key(job["company"]))
 	if last and (last["id"] != job["id"] or last["status"] == "cancelled"):
 		return
-	_save(job, status="running", stage="Checking employees")
+	_save(job, status="running", stage="Validating payroll" if job.get("submission") else "Checking employees")
+	progress = lambda done, total, stage: _save(job, done=done, total=total, stage=stage)  # noqa: E731
 	try:
 		if not cint(frappe.db.get_value("User", frappe.session.user, "enabled")):
 			frappe.throw("The user who started this payroll is disabled.", frappe.PermissionError)
-		outcome = drafts.generate(
-			job["company"], job["start_date"], job["end_date"], **request,
-			progress=lambda done, total, stage: _save(job, done=done, total=total, stage=stage),
-		)
+		if job.get("submission"):
+			from st_automation.payroll import submission
+
+			submission.execute(job["submission"], progress)
+			outcome = None
+		else:
+			outcome = drafts.generate(job["company"], job["start_date"], job["end_date"], **request, progress=progress)
 		_save(job, status="done", stage="Finished", outcome=outcome)
 	except Exception as e:  # includes the timeout of the worker
 		frappe.db.rollback()
-		_save(job, status="failed", error=strip_html(str(e)) or type(e).__name__)
+		error = strip_html(str(e)) or type(e).__name__
+		if job.get("submission"):
+			from st_automation.payroll import submission
+
+			submission.mark_failed(job["submission"], error)
+		_save(job, status="failed", error=error)
 		frappe.log_error(title="Payroll job failed", message=frappe.get_traceback())

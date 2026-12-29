@@ -32,7 +32,12 @@
   "supplementary_slip",
   "column_break_supplementary",
   "supplementary_by",
-  "supplementary_on"
+  "supplementary_on",
+  "section_resolution",
+  "resolved_by",
+  "resolved_on",
+  "column_break_resolution",
+  "submission"
  ],
  "fields": [
   {
@@ -228,12 +233,41 @@
    "label": "Supplementary Prepared On",
    "fieldtype": "Datetime",
    "read_only": 1
+  },
+  {
+   "fieldname": "section_resolution",
+   "fieldtype": "Section Break",
+   "label": "Resolution"
+  },
+  {
+   "fieldname": "resolved_by",
+   "fieldtype": "Link",
+   "label": "Resolved By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resolved_on",
+   "fieldtype": "Datetime",
+   "label": "Resolved On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_resolution",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "submission",
+   "fieldtype": "Link",
+   "label": "Payroll Submission",
+   "options": "Payroll Submission",
+   "read_only": 1
   }
  ],
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-28 21:00:00.000000",
+ "modified": "2026-12-29 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "stautomation",
  "name": "Payroll Exclusion",

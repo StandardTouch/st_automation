@@ -50,6 +50,13 @@ def supplementary_drafted(entry):
 				supplementary_by=frappe.session.user, supplementary_on=now_datetime())
 
 
+def resolve(entry, slips, submission):
+	"""Close the exclusions of employees whose supplementary salary slip was submitted. {employee: slip}"""
+	for employee, row in open_in(entry.company, entry.start_date, entry.end_date).items():
+		if employee in slips and row.supplementary_entry == entry.name:
+			update(row.name, status="Resolved", supplementary_slip=slips[employee], submission=submission, resolved_by=frappe.session.user, resolved_on=now_datetime())
+
+
 def refuse_excluded(doc, method=None):
 	"""Salary Slip validate: a native Payroll Entry or a slip made in Desk must not pay somebody who
 	was left out here."""
@@ -76,6 +83,7 @@ def history(company, start_date, end_date, employee):
 		add(x.excluded_on, x.excluded_by, "Excluded", exclusion=x.name, reason=x.reason, remarks=x.remarks, stage=x.stage, salary_slip=x.salary_slip, payroll_entry=x.payroll_entry, status=x.status)
 		add(x.reincluded_on, x.reincluded_by, "Re-included", exclusion=x.name, salary_slip=x.replacement_slip)
 		add(x.supplementary_on, x.supplementary_by, "Supplementary draft prepared", exclusion=x.name, salary_slip=x.supplementary_slip, payroll_entry=x.supplementary_entry)
+		add(x.resolved_on, x.resolved_by, "Paid through supplementary payroll", exclusion=x.name, salary_slip=x.supplementary_slip, payroll_entry=x.supplementary_entry, submission=x.submission)
 	for s in frappe.get_all("Salary Slip", filters=period, fields=["name", "docstatus", "creation", "owner", "modified", "modified_by", "payroll_entry", "net_pay"]):
 		add(s.creation, s.owner, "Salary slip prepared", salary_slip=s.name, payroll_entry=s.payroll_entry, net_pay=s.net_pay)
 		if s.docstatus == 2:
