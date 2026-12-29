@@ -28,25 +28,22 @@ export function ActiveLoansView({ onLaunchLoanWizard, company, loans = [], isLoa
           </p>
         </div>
 
-        {!readOnly && <div className="flex gap-2">
-          <Button
+        <div className="flex flex-wrap items-center gap-2">
+          {!readOnly && <Button
             variant="secondary"
-            size="sm"
             icon={Building2}
             onClick={() => setIsAssignStructureOpen(true)}
           >
             Assign Structure
-          </Button>
-        </div>}
-        {canCreate && <div>
-          <Button
+          </Button>}
+          {canCreate && <Button
             variant="primary"
             icon={Plus}
             onClick={onLaunchLoanWizard}
           >
             New Loan Application
-          </Button>
-        </div>}
+          </Button>}
+        </div>
       </div>
 
       {isLoading ? (

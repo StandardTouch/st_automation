@@ -47,6 +47,8 @@ def plan(company, start_date, end_date, snapshot, acknowledged_excluded=None, co
 			"System Manager can prepare a supplementary payroll.",
 			frappe.PermissionError,
 		)
+	if chosen or people["pending"]:
+		refuse_beside_open_payroll(before)
 	if chosen:
 		pending = _supplementary(chosen, before, people)
 	elif people["pending"] and before["main_completed"]:
@@ -59,6 +61,15 @@ def plan(company, start_date, end_date, snapshot, acknowledged_excluded=None, co
 		"company": company, "start_date": start, "end_date": end, "cost_center": cost_center, "st_run_type": run_type,
 		"st_original_entry": before["main_entry"],
 	}, pending
+
+
+def refuse_beside_open_payroll(state):
+	"""No new slips that could never be submitted."""
+	if state["main_blocked"]:
+		frappe.throw(
+			f"Payroll {state['main_blocked']} of this period was not prepared in HR Operations and is not completed. "
+			"A supplementary payroll beside it cannot be submitted. Complete or cancel that payroll in Desk first."
+		)
 
 
 def _supplementary(chosen, state, people):

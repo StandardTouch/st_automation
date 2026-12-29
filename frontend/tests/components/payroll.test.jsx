@@ -256,6 +256,32 @@ describe('Payroll review', () => {
     expect(await screen.findByTestId('salary-calculation')).toBeInTheDocument();
   });
 
+  it('offers one submission at a time and says who follows later', async () => {
+    const user = userEvent.setup();
+    const main = { payroll_entry: 'PE-1', run_type: 'Main', employees: 2, allowed: true, reason: null };
+    const extra = { payroll_entry: 'PE-2', run_type: 'Supplementary', employees: 1, allowed: false, reason: 'The main payroll must be submitted first.' };
+    await openReview(user, overview([person(1, 'ready'), person(2, 'ready'), person(3, 'ready', { payroll_entry: 'PE-2' })], { payroll: { submission: { runs: [main, extra] } } }));
+    expect(screen.getAllByRole('button', { name: /^submit /i }).map((b) => b.textContent)).toEqual(['Submit Payroll for 2 Employees']);
+    expect(screen.getByTestId('supplementary-later')).toHaveTextContent('3 Employees ready: 2 in the main payroll and 1 in a supplementary payroll.');
+    expect(screen.queryByText(/must be submitted first/)).toBeNull();
+  });
+
+  it('shows the supplementary submission when the main payroll is done', async () => {
+    const user = userEvent.setup();
+    const extra = { payroll_entry: 'PE-2', run_type: 'Supplementary', employees: 1, allowed: true, reason: null };
+    await openReview(user, overview([person(1, 'submitted'), person(3, 'ready', { payroll_entry: 'PE-2' })], { payroll: { main_completed: true, submission: { runs: [extra] } } }));
+    expect(screen.getByRole('button', { name: 'Submit Supplementary Payroll for 1 Employee' })).toBeEnabled();
+    expect(screen.queryByTestId('supplementary-later')).toBeNull();
+  });
+
+  it('generates nothing beside a payroll made outside HR Operations', async () => {
+    callApi.mockResolvedValue(overview([person(1, 'ready'), person(2)], { payroll: { main_blocked: 'PE-OLD' } }));
+    mountWizard();
+    expect(await screen.findByTestId('main-blocked')).toHaveTextContent('PE-OLD');
+    expect(await generate('Generate Drafts for 1 Employee')).toBeDisabled();
+    expect(screen.queryByTestId('confirm-period')).toBeNull();
+  });
+
   it('allows no change of a period that is submitted, except new drafts', async () => {
     const user = userEvent.setup();
     await openReview(user, overview([person(1, 'submitted'), person(2, 'excluded')], { payroll: { main_completed: true, main_entry: 'PE-1' } }));

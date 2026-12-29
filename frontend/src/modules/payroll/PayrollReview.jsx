@@ -12,6 +12,10 @@ const TABS = ['ready', 'held', 'excluded', 'submitted', 'failed'];
 export function PayrollReview({ review, page, focus, onBack, onViewSalarySlips }) {
   const { payroll } = page;
   const runs = payroll.submission?.runs || [];
+  // One step at a time: supplementary runs wait until the main payroll beside them is submitted.
+  const mains = runs.filter((r) => r.run_type !== 'Supplementary');
+  const shown = mains.length ? mains : runs;
+  const later = runs.filter((r) => !shown.includes(r)).reduce((n, r) => n + r.employees, 0);
   const failed = runs.map((run) => payroll.runs.find((r) => r.name === run.payroll_entry)?.status_label === 'Submission failed' && page.submissions.find((s) => s.payroll_entry === run.payroll_entry)).filter(Boolean);
   const [tab, setTab] = useState('all');
   const [expanded, setExpanded] = useState('');
@@ -74,13 +78,18 @@ export function PayrollReview({ review, page, focus, onBack, onViewSalarySlips }
             <Button variant="secondary" icon={ArrowLeft} onClick={onBack}>Back</Button>
             <Button variant="secondary" icon={FileText} onClick={onViewSalarySlips}>All Salary Slips</Button>
             {page.submissions.length > 0 && <Button variant="secondary" icon={History} onClick={page.viewSubmissions}>Submission History</Button>}
-            {runs.map((run) => (
+            {shown.map((run) => (
               <Button key={run.payroll_entry} variant="primary" icon={CheckCircle2} disabled={!run.allowed || page.locked} aria-describedby={run.reason ? `reason-${run.payroll_entry}` : undefined} onClick={() => page.submit(run)}>{submitLabel(run, run.employees)}</Button>
             ))}
           </div>
         </div>
-        {runs.filter((r) => r.reason).map((r) => (
-          <p key={r.payroll_entry} id={`reason-${r.payroll_entry}`} className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{runs.length > 1 ? `${r.payroll_entry}: ` : ''}{r.reason}</p>
+        {later > 0 && (
+          <p data-testid="supplementary-later" className="rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-900/60 p-3 text-sm text-gray-700 dark:text-slate-200">
+            {people(c.ready)} ready: {c.ready - later} in the main payroll and {later} in a supplementary payroll. Submit the main payroll first. The supplementary payroll can be submitted after it.
+          </p>
+        )}
+        {shown.filter((r) => r.reason).map((r) => (
+          <p key={r.payroll_entry} id={`reason-${r.payroll_entry}`} className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{shown.length > 1 ? `${r.payroll_entry}: ` : ''}{r.reason}</p>
         ))}
         {failed.map((s) => <FailedAttempt key={s.name} submission={s} payroll={payroll} busy={page.busy} onRecalculate={page.can.prepare ? page.recalculateAll : undefined} />)}
         <section aria-label="Employees" data-testid="review-counts" className="space-y-2">

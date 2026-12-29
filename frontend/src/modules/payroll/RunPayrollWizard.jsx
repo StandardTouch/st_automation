@@ -153,8 +153,9 @@ export function RunPayrollWizard({
   const { payroll, review, actions } = eligibility;
   const mainCompleted = !!payroll?.main_completed; // from here on only a supplementary payroll is possible
   const toPrepare = mainCompleted ? 0 : eligibility.pending.length;
+  const blockedBy = toPrepare > 0 && payroll?.main_blocked; // made outside HR Operations, nothing beside it could be submitted
   const allExcluded = !mainCompleted && toPrepare === 0 && review?.counts.excluded > 0 && !existing;
-  const canStart = !!actions.prepare && toPrepare > 0 && !eligibility.loading && !eligibility.error && eligibility.pending.length > 0 && !otherJob &&
+  const canStart = !!actions.prepare && !blockedBy && toPrepare > 0 && !eligibility.loading && !eligibility.error && eligibility.pending.length > 0 && !otherJob &&
     periodConfirmed && (eligibility.excluded.length === 0 || ackPartial);
 
   const monthNames = [
@@ -437,7 +438,10 @@ export function RunPayrollWizard({
                 {otherJob && (
                   <p data-testid="other-job" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900">Payroll for {otherJob.start_date} to {otherJob.end_date} is being prepared for this company. Wait for it to finish.</p>
                 )}
-                {toPrepare > 0 && actions.prepare && !otherJob && (
+                {blockedBy && (
+                  <p data-testid="main-blocked" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900">Payroll {blockedBy} of this period was not prepared in HR Operations and is not completed. No more salary slips can be prepared beside it. Complete or cancel that payroll in Desk first.</p>
+                )}
+                {toPrepare > 0 && actions.prepare && !otherJob && !blockedBy && (
                   <label className="flex items-start gap-2 cursor-pointer rounded-xl border border-gray-200 dark:border-slate-700 p-3">
                     <input type="checkbox" data-testid="confirm-period" checked={periodConfirmed} onChange={(e) => setPeriodConfirmed(e.target.checked)} className="mt-1" />
                     <span>I confirm the payroll period is <strong>{monthNames[month]} {year}</strong> ({startDate} to {endDate}).</span>
