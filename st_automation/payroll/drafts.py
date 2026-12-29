@@ -272,6 +272,23 @@ def open_loan(name, end_date, action="prepare"):
 @contextmanager
 def undone(nested=False):
 	"""Undo everything in the block, including what it queued for after the commit."""
+	# Frappe keeps webhooks and browser updates in these lists and sends them after a commit.
+	outbox = {k: getattr(frappe.local, k) for k in ("_webhook_queue", "_realtime_log") if hasattr(frappe.local, k)}
+	for k in outbox:
+		delattr(frappe.local, k)
+	try:
+		with _undone(nested):
+			yield
+	finally:
+		for k in ("_webhook_queue", "_realtime_log"):
+			if hasattr(frappe.local, k):
+				delattr(frappe.local, k)
+			if k in outbox:
+				setattr(frappe.local, k, outbox[k])
+
+
+@contextmanager
+def _undone(nested):
 	if not nested:
 		try:
 			yield

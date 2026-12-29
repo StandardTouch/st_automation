@@ -88,6 +88,9 @@ class ClassifiedAfterPayroll(ScopedLoanDocument):
 			frappe.db.delete("DocShare", {"name": share})
 
 	def _repaid_by_payroll(self):
+		# Only the job of Lending itself: never a request of a client, and none of the options it does not use.
+		if getattr(frappe.local, "request", None) or self.force_update_dpd_in_loan or self.is_backdated:
+			return False
 		return bool(self.loan and frappe.db.sql(
 			"""select 1 from `tabLoan Repayment` r join `tabSalary Slip Loan` l on l.loan_repayment_entry = r.name
 			where r.against_loan = %s and r.docstatus = 1 and r.owner = %s and date(r.value_date) = %s limit 1""",

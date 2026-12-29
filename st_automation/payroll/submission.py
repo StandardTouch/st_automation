@@ -116,11 +116,12 @@ def _post(record, progress):
 	"""The financial transaction. The caller commits, or rolls back everything."""
 	name, approved = record.payroll_entry, json.loads(record.approved)
 	employees = [e["employee"] for e in approved["employees"]]
-	# Locked before the first read, so a repayment that is being booked right now is either seen or waits.
+	lending = frappe.db.exists("DocType", "Loan")
+	frappe.db.rollback()
+	# Locked before the first plain read, so a repayment that is being booked right now is either seen or waits.
 	frappe.db.sql("select name from `tabSalary Slip` where name in %s for update", ([e["salary_slip"] for e in approved["employees"]],))
-	loans = sorted({*drafts.salary_loans(record.company, employees), *(x[0] for e in approved["employees"] for x in e["loans"])})
-	if loans:
-		frappe.db.sql("select name from `tabLoan` where name in %s order by name for update", (loans,))
+	known = [x[0] for e in approved["employees"] for x in e["loans"]]
+	loans = sorted({n for f in (drafts.loan_filters(record.company, employees), {"name": ["in", known or [""]]}) for (n,) in frappe.db.get_values("Loan", f, "name", order_by="name", for_update=True)}) if lending else []
 	entry, slips, state, people = preflight.context(name)
 	if preflight.snapshot_of(preflight.approved(entry, slips, people["exclusions"])) != record.snapshot:
 		frappe.throw("The payroll changed after it was confirmed. Check the current figures and confirm again.")
@@ -252,6 +253,6 @@ def details(name):
 	readable = {t: frappe.has_permission(t, "read") for t in (*documents, "Payroll Entry")}
 	names = lambda t: [d["name"] for d in documents.get(t, [])]  # noqa: E731
 	return {
-		"name": doc.name, "documents": documents, "can_open": readable, "payslips": payslips.status(doc),
+		"name": doc.name, "documents": documents, "loan_documents": json.loads(doc.loan_documents or "{}") if access.can("view_loans") else {}, "can_open": readable, "payslips": payslips.status(doc),
 		"ledger": [{"voucher_type": t, "lines": preflight.ledger_lines(t, names(t))} for t in ("Journal Entry", "Loan Repayment") if names(t)] if ledger else [],
 	}

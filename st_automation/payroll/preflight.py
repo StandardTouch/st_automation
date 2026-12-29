@@ -25,7 +25,7 @@ def load(name):
 		frappe.throw(f"Payroll Entry {name} not found.")
 	lending = frappe.get_meta("Salary Slip").has_field("total_loan_repayment")
 	slips = frappe.get_all("Salary Slip", filters={"payroll_entry": name, "docstatus": ["<", 2]}, order_by="employee_name, name", fields=[
-		"name", "modified", "docstatus", "company", "start_date", "end_date", "employee", "employee_name", "currency", "journal_entry",
+		"name", "modified", "docstatus", "company", "start_date", "end_date", "employee", "employee_name", "currency", "journal_entry", "salary_structure",
 		*(f for f in _SLIP_AMOUNTS if lending or f != "total_loan_repayment")])
 	by_name = {s.name: s for s in slips}
 	for s in slips:
@@ -44,6 +44,7 @@ def load(name):
 def approved(entry, slips, excluded):
 	"""Everything the confirmation covers. Any difference makes the confirmation worthless."""
 	settings = frappe.get_cached_doc("Payroll Settings")
+	centers, held = frappe.get_doc("Payroll Entry", entry.name), withheld(entry)
 	return {
 		"company": entry.company, "payroll_entry": entry.name, "run_type": entry.st_run_type,
 		"start_date": str(entry.start_date), "end_date": str(entry.end_date), "posting_date": str(entry.posting_date),
@@ -56,9 +57,24 @@ def approved(entry, slips, excluded):
 		"employees": [{
 			"employee": s.employee, "salary_slip": s.name, "modified": str(s.modified), **{f: flt(s[f], 6) for f in _SLIP_AMOUNTS},
 			"components": [[d.parentfield, d.salary_component, flt(d.amount, 6), d.additional_salary or ""] for d in s.components],
-			"loans": [[d.loan, flt(d.principal_amount, 6), flt(d.interest_amount, 6), flt(d.total_payment, 6)] for d in s.loans],
+			"cost_centers": sorted([c or "", flt(p)] for c, p in centers.get_payroll_cost_centers_for_employee(s.employee, s.salary_structure).items()),
+			"withheld": s.employee in held,
+			"loans": [[d.loan, *_loan_accounts(d.loan), flt(d.principal_amount, 6), flt(d.interest_amount, 6), flt(d.total_payment, 6)] for d in s.loans],
 		} for s in slips],
 	}
+
+
+def withheld(entry):
+	"""Employees whose salary HRMS books but keeps out of the normal salary payment."""
+	from hrms.payroll.doctype.payroll_entry.payroll_entry import get_salary_withholdings
+
+	return set(get_salary_withholdings(entry.start_date, entry.end_date, pluck="employee"))
+
+
+def _loan_accounts(loan):
+	"""Where Lending books the parts of a repayment: principal, interest, penalties, additional interest."""
+	x = frappe.db.get_value("Loan", loan, ["loan_account", "loan_product"], as_dict=True) or frappe._dict()
+	return [x.loan_account or "", *(a or "" for a in frappe.db.get_value("Loan Product", x.loan_product, ["interest_receivable_account", "penalty_receivable_account", "additional_interest_receivable"]) or ("", "", ""))]
 
 
 def snapshot_of(data):
@@ -100,7 +116,7 @@ def problems(entry, slips, state, people):
 		add("future", f"This period has not started. Official submission opens on {formatdate(entry.start_date)}.")
 	if not any(s.docstatus == 0 for s in slips):
 		add("no_drafts", "There are no draft salary slips to submit.")
-	if entry.st_run_type == "Supplementary" and not state["main_completed"]:
+	if entry.st_run_type == "Supplementary" and state["main_entry"] and not state["main_completed"]:
 		add("main_first", f"The main payroll {state['main_entry']} must be submitted and accounted for first.", "Payroll Entry", state["main_entry"])
 	for s in slips:
 		if s.docstatus == 1:
@@ -205,8 +221,10 @@ def _loans(entry, slips, add):
 				add("offset_order", (
 					f"Loan {name} is overdue and this payroll repays penalties, but Loan Demand Offset Order {order} does not contain {' and '.join(sorted(absent))}. "
 					"Lending would book that part as principal and leave the penalty open. Add it to the order."), "Loan Demand Offset Order", order, employee=owner[name])
-		if on and name in with_interest and not frappe.get_cached_value("Loan Product", x.loan_product, "interest_receivable_account"):
-			add("account", f"The interest receivable account of Loan Product {x.loan_product} is not set. Lending cannot book the interest part of a repayment.", "Loan Product", x.loan_product)
+		_, interest, *penalties = _loan_accounts(name)
+		for account, what, needed in ((interest, "interest", name in with_interest), *((a, w, name in extras) for a, w in zip(penalties, ("penalty", "additional interest")))):
+			if on and needed and not account:
+				add("account", f"The {what} receivable account of Loan Product {x.loan_product} is not set. Lending cannot book that part of a repayment.", "Loan Product", x.loan_product)
 	for field, product in sorted(missing):
 		add("offset_sequence", f"Set {frappe.get_meta('Loan Product').get_label(field)} in Loan Product {product} or in Company {company}. Lending cannot book a loan repayment without it.", "Loan Product", product)
 	for d in frappe.get_all("Loan Repayment", filters={"against_loan": ["in", names], "docstatus": 1, "value_date": [">", entry.end_date]}, fields=["name", "against_loan", "value_date"], order_by="value_date"):
@@ -222,20 +240,52 @@ def _loans(entry, slips, add):
 			f"{d.employee_name}: salary slip {d.name} already deducted {money(d.total_payment)} for loan {d.loan}, but no repayment was booked. The same instalment would be deducted twice. "
 			"Finance has to review that salary slip. Exclude the employee until then."), "Salary Slip", d.name, employee=d.employee)
 	if on:
-		due = {}
-		for d in rows:
-			if d.loan in loans:
-				due[loans[d.loan].loan_account] = due.get(loans[d.loan].loan_account, 0) + flt(d.principal_amount)
-		for account, principal in due.items():
-			balance = ledger_balance(company, account)
-			if flt(balance - principal, 2) < 0:
-				add("loan_balance", (
-					f"The ledger shows {money(balance)} in {account}, less than the {money(principal)} of principal this payroll repays. These loans were probably paid out while loan accounting was off. "
-					"Finance has to post their opening balances first."), "Account", account)
+		for d in loan_differences(company, [n for n in names if n in loans]):
+			hint = f" {d.account} also holds {money(d.unassigned)} that names no loan. It may contain this one, which cannot be proved." if flt(d.unassigned, 2) else ""
+			add("loan_ledger", (
+				f"Loan {d.loan} of {owner[d.loan]}: Lending shows {money(d.lending)} of {d.kind} outstanding, but the ledger shows {money(d.ledger)} for this loan in {d.account or 'an account that is not set'}.{hint} "
+				"It was probably paid out or repaid while loan accounting was off. Finance has to review it: a Journal Entry line in that account with this loan as its reference records an approved opening balance. "
+				"Until then, exclude the employee."), "Loan", d.loan, employee=owner[d.loan])
 
 
-def ledger_balance(company, account):
-	return flt(frappe.db.sql("select sum(debit) - sum(credit) from `tabGL Entry` where company = %s and account = %s and is_cancelled = 0", (company, account))[0][0])
+def loan_differences(company, names):
+	"""Loans whose own ledger entries do not show what Lending says is outstanding.
+
+	The balance of the loan account proves nothing about one loan: the loans of others can hide it. Lending
+	books every voucher against the loan, and a Journal Entry does so when its line refers to the loan. So
+	an opening balance approved by Finance counts, and so does one that is reassigned within the account.
+	"""
+	if not names:
+		return []
+	from lending.loan_management.doctype.loan_repayment.loan_repayment import get_pending_principal_amount
+
+	booked = {(r.loan, r.account): flt(r.balance) for r in frappe.db.sql(
+		"""select against_voucher as loan, account, sum(debit) - sum(credit) as balance from `tabGL Entry`
+			where company = %s and is_cancelled = 0 and against_voucher_type = 'Loan' and against_voucher in %s group by against_voucher, account""", (company, names), as_dict=True)}
+	receivable = {"Interest": "interest_receivable_account", "Penalty": "penalty_receivable_account", "Additional Interest": "additional_interest_receivable"}
+	due = {}
+	for d in frappe.db.sql(
+		"""select loan, demand_subtype as subtype, sum(outstanding_amount) as amount from `tabLoan Demand`
+			where loan in %s and docstatus = 1 and demand_subtype in %s group by loan, demand_subtype""", (names, list(receivable)), as_dict=True):
+		due.setdefault(d.loan, []).append(d)
+	out = []
+	for x in frappe.db.sql("select * from `tabLoan` where name in %s order by name", (names,), as_dict=True):
+		principal = flt(get_pending_principal_amount(x))
+		ledger = booked.get((x.name, x.loan_account), 0)
+		if flt(abs(ledger - principal), 2) > 0.01:  # too little and too much are both unexplained
+			out.append(frappe._dict(loan=x.name, account=x.loan_account, kind="principal", lending=principal, ledger=ledger))
+		product = frappe.db.get_value("Loan Product", x.loan_product, list(receivable.values()), as_dict=True)
+		interest = {}  # one account may collect several kinds
+		for d in due.get(x.name, []):
+			interest[product[receivable[d.subtype]]] = interest.get(product[receivable[d.subtype]], 0) + flt(d.amount)
+		for account, amount in interest.items():
+			ledger = booked.get((x.name, account), 0)
+			if flt(amount - ledger, 2) > 0.01:
+				out.append(frappe._dict(loan=x.name, account=account, kind="interest and penalties", lending=amount, ledger=ledger))
+	for d in out:
+		d.unassigned = flt(frappe.db.sql(
+			"select sum(debit) - sum(credit) from `tabGL Entry` where company = %s and account = %s and is_cancelled = 0 and ifnull(against_voucher_type, '') != 'Loan'", (company, d.account))[0][0])
+	return out
 
 
 def totals(entry, slips):
@@ -283,10 +333,9 @@ def _repayment_lines(entry, slips):
 	credit = {}
 	for s in slips:
 		for d in s.loans:
-			product = frappe.db.get_value("Loan", d.loan, ["loan_product", "loan_account"], as_dict=True)
-			receivable = lambda f: frappe.get_cached_value("Loan Product", product.loan_product, f) or f"{product.loan_product}: not set"  # noqa: E731,B023
+			principal, interest, *penalties = _loan_accounts(d.loan)
 			other = flt(d.total_payment) - flt(d.principal_amount) - flt(d.interest_amount)
-			for account, amount in ((product.loan_account, d.principal_amount), (receivable("interest_receivable_account"), d.interest_amount), (receivable("penalty_receivable_account"), other)):
+			for account, amount in ((principal, d.principal_amount), (interest, d.interest_amount), (" or ".join(dict.fromkeys(penalties)), other)):
 				if flt(amount, 2):
 					credit[account] = flt(credit.get(account, 0) + flt(amount), 2)
 	total = flt(sum(credit.values()), 2)
@@ -330,13 +379,13 @@ def confirmation(name):
 	if jobs.is_active(company) or state["status"] == "processing":
 		blockers.insert(0, {"code": "busy", "message": f"Payroll for {company} is already being processed. Wait for it to finish, then refresh."})
 	data = approved(entry, slips, people["exclusions"])
-	reviewed = review.build(state, people)
+	reviewed, held = review.build(state, people), withheld(entry)
 	result = {
 		"payroll_entry": name, "company": company, "start_date": str(entry.start_date), "end_date": str(entry.end_date), "posting_date": str(entry.posting_date),
 		"run_type": entry.st_run_type, "currency": entry.currency, "precision": state["precision"], "snapshot": snapshot_of(data),
 		"totals": totals(entry, slips), "loan_accounting": bool(loan_accounting(company)),
 		"counts": {k: reviewed["counts"][k] for k in ("excluded", "submitted", "missing_structure", "not_prepared")} | {"pending": len(reviewed["pending"])},
-		"employees": [{"employee": s.employee, "employee_name": s.employee_name, "salary_slip": s.name, "gross_pay": s.gross_pay, "deductions": s.total_deduction, "loan_repayment": s.total_loan_repayment, "net_pay": s.net_pay} for s in slips],
+		"employees": [{"employee": s.employee, "employee_name": s.employee_name, "salary_slip": s.name, "gross_pay": s.gross_pay, "deductions": s.total_deduction, "loan_repayment": s.total_loan_repayment, "net_pay": s.net_pay, "withheld": s.employee in held} for s in slips],
 		"excluded": [{"employee": r["employee"], "employee_name": r["employee_name"], "reason": r["issue"]} for r in reviewed["rows"] if r["category"] in ("excluded", "missing_structure")],
 		"accounting": None, "changes": [], "recalculated": False,
 	}
@@ -380,7 +429,7 @@ def availability(state, reviewed):
 			reason = f"This period has not started. Official submission opens on {formatdate(state['start_date'])}."
 		elif run["submitted_count"]:
 			reason = "Part of this run is already submitted. Finance has to review it first."
-		elif run["run_type"] == "Supplementary" and not state["main_completed"]:
+		elif run["run_type"] == "Supplementary" and state["main_entry"] and not state["main_completed"]:
 			reason = "The main payroll must be submitted first."
 		elif count["held"] or count["failed"]:
 			parts = [f"{count[c]} {text}" for c, text in (("held", "held because of negative net pay"), ("failed", "not calculated")) if count[c]]

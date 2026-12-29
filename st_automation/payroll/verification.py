@@ -3,6 +3,8 @@ reads everything back from the tables. Whatever does not match undoes the whole 
 import frappe
 from frappe.utils import cint, flt, getdate
 
+from st_automation.payroll import preflight
+
 _CENT = 0.01
 
 
@@ -61,6 +63,8 @@ def _repayments(entry, slips, principal_before):
 	for loan, principal in paid.items():
 		if _differ(frappe.db.get_value("Loan", loan, "total_principal_paid"), flt(principal_before.get(loan)) + principal):
 			_fail(f"the outstanding principal of loan {loan} did not go down by the repayment")
+	for d in preflight.loan_differences(entry.company, list(paid)) if preflight.loan_accounting(entry.company) else ():
+		_fail(f"the ledger shows {d.ledger:,.2f} of {d.kind} for loan {d.loan} in {d.account}, but Lending shows {d.lending:,.2f}")
 	wrong = frappe.db.sql(
 		"""select d.name from `tabLoan Repayment Detail` p join `tabLoan Demand` d on d.name = p.loan_demand join `tabLoan Repayment` r on r.name = p.parent
 		where p.parent in %s and (d.docstatus != 1 or d.loan != r.against_loan or date(d.demand_date) > %s or d.outstanding_amount < %s) limit 1""",
@@ -94,8 +98,8 @@ def _payable(entry, slips, accruals, repayments):
 	left = rows = 0
 	if accruals:
 		left, rows = frappe.db.sql(
-			"""select sum(credit) - sum(debit), count(*) from `tabJournal Entry Account` where parent in %s and account = %s
-			and reference_type = 'Payroll Entry' and reference_name = %s""", (list(accruals), account, entry.name))[0]
+			"""select sum(if(account = %(account)s and reference_type = 'Payroll Entry' and reference_name = %(entry)s, credit - debit, 0)), count(*)
+			from `tabJournal Entry Account` where parent in %(journals)s""", {"journals": list(accruals), "account": account, "entry": entry.name})[0]
 	if repayments:
 		left = flt(left) - flt(frappe.db.sql(
 			"select sum(debit) - sum(credit) from `tabGL Entry` where voucher_type = 'Loan Repayment' and voucher_no in %s and account = %s and is_cancelled = 0", (repayments, account))[0][0])
@@ -105,5 +109,6 @@ def _payable(entry, slips, accruals, repayments):
 			if d.parentfield in ("earnings", "deductions") and not (d.do_not_include_in_total and d.do_not_include_in_accounts) \
 					and not frappe.get_cached_value("Salary Component", d.salary_component, "statistical_component"):
 				expected += flt(d.amount) * (1 if d.parentfield == "earnings" else -1)
+	# HRMS rounds each line, one for each account and cost center, and derives the payable from them.
 	if _differ(left, expected, max(cint(rows), 1) + 1):
 		_fail(f"{account} is credited with {flt(left, 2):,.2f}, but {flt(expected, 2):,.2f} is payable to the employees. {flt(flt(left) - expected, 2):,.2f} is unexplained")

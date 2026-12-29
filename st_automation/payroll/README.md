@@ -70,7 +70,7 @@ Roles decide the action, User Permissions decide the records.
 | Exclude and re-include employees | no | yes | yes | no | yes |
 | See remarks and exclusion history | no | yes | yes | yes | yes |
 | See employee loans | no | yes | yes | yes | yes |
-| Submit officially (switched off) | no | no | yes | no | yes |
+| Submit officially | no | no | yes | no | yes |
 
 - User Permissions follow the native rule: one that is limited to a document type ("Applicable For")
   restricts that type only. An operation needs the company for every document type it uses.
@@ -124,6 +124,38 @@ among them. HRMS also deletes all linked slips when an entry is cancelled, so
 Loans, demands, penalties, attendance, assignments, incentives and the ledger are never changed by any of
 these actions.
 
+## Loans and the ledger
+
+Lending may deduct an instalment from the salary although the loan was never booked to the ledger, for
+example because it was paid out while loan accounting was off. Submitting it would credit an account that
+never held the money. The balance of the loan account cannot show this: loans of others are in it too.
+
+`preflight.loan_differences` therefore compares each loan on its own, before the submission and once more
+before it is saved. The ledger entries that name the loan (`against_voucher_type` Loan) have to equal the
+outstanding principal of Lending, and cover its open interest and penalties. A loan without that proof stops
+the submission, and the employee can be excluded until Finance has reviewed it.
+
+A native disbursement is not required. If Finance approved another way, a Journal Entry line in the loan
+account with Reference Type "Loan" and the loan as Reference Name proves it. If the opening balance is
+already booked as one total, a Journal Entry with two lines in the same account, debit with the loan and
+credit without, assigns the part of this loan and leaves the account balance unchanged. Nothing here creates
+or suggests amounts for such entries by itself. With `loan_gl_consolidation`, Lending books interest later
+and in total, so open interest cannot be proved and the loan is stopped.
+
+## Payslip emails
+
+The email of a slip and the note that it exists (`email_queue`) are saved in one transaction while the row is
+locked. A job that runs late, twice or is killed can therefore never cause a second email. Nothing is
+concluded from elapsed time:
+
+| State | Evidence | Can be sent again |
+| --- | --- | --- |
+| waiting | no email made yet, the job is queued or running | no |
+| waiting, job lost | no email made, and the queue does not know the job | yes |
+| queued, sent | record in the Email Queue | no |
+| failed | the email could not be made, or the mail server refused it | yes, the same Email Queue record |
+| unclear | the connection broke while sending, or the record was deleted | no, ask the employee |
+
 ## Background runs
 
 `jobs.needed` estimates the time from the number of employees and loans. Longer runs go to the `long`
@@ -137,5 +169,5 @@ waiting run can be cancelled.
     bench --site <disposable site> run-tests --module st_automation.tests.test_payroll_integration
 
 Also `test_payroll_access`, `test_payroll_loans`, `test_payroll_lending`, `test_payroll_review`,
-`test_payroll_exclusions` and `test_payroll_supplementary`. They delete payroll data of two
+`test_payroll_exclusions`, `test_payroll_supplementary` and `test_payroll_submission`. They delete payroll data of two
 test companies and run only when the site configuration has `"st_payroll_disposable_site": 1`.
