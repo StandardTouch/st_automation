@@ -99,7 +99,7 @@ export function ActiveLoansView({ onLaunchLoanWizard, company, loans = [], isLoa
                   <td className="px-4 py-3 text-brand-grey">{loan.repayment_periods} months</td>
                   <td className="px-4 py-3 text-brand-grey">{formatDate(loan.repayment_start_date)}</td>
                   <td className="px-4 py-3 text-brand-grey">
-                    {loan.next_repayment_date ? formatDate(loan.next_repayment_date) : (loan.status === 'Disbursed' ? '-' : 'Pending')}
+                    {loan.next_repayment_date ? formatDate(loan.next_repayment_date) : (loan.status === 'Sanctioned' ? 'Pending' : '-')}
                   </td>
                   <td className="px-4 py-3">
                     <Badge variant={LOAN_STATUS_VARIANT[loan.status] || 'default'}>{loan.status}</Badge>
