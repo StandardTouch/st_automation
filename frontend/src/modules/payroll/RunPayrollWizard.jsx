@@ -6,6 +6,7 @@ import { EmployeeSelection } from './EmployeeSelection';
 import { ExclusionDialog } from './ExclusionDialog';
 import { HistoryDialog, SlipPreviewDialog } from './PayrollDialogs';
 import { PayrollReview } from './PayrollReview';
+import { SubmissionHistoryDialog, SubmissionResult, SubmitDialog } from './PayrollSubmission';
 import { PendingEmployees } from './PendingEmployees';
 import { people } from './PayrollTable';
 import { Button } from '../../components/common/Button';
@@ -15,7 +16,7 @@ import { useToast } from '../../components/common/Toast';
 import { STATUS_VARIANT } from './money';
 import { payrollApi } from '../../api/payrollApi';
 
-const NO_ELIGIBILITY = { loading: false, error: '', eligible: [], excluded: [], notApplicable: [], pending: [], payroll: null, review: null, actions: {}, reasons: [], job: null, snapshot: '' };
+const NO_ELIGIBILITY = { loading: false, error: '', eligible: [], excluded: [], notApplicable: [], pending: [], payroll: null, review: null, actions: {}, reasons: [], job: null, submissions: [], snapshot: '' };
 
 const isActive = (job) => job?.status === 'queued' || job?.status === 'running';
 
@@ -31,6 +32,7 @@ const toEligibility = (data = {}) => ({
   review: data.review || null,
   actions: data.actions || {},
   reasons: data.exclusion_reasons || [],
+  submissions: data.submissions || [],
   snapshot: data.snapshot || '',
 });
 
@@ -61,12 +63,14 @@ export function RunPayrollWizard({
   const starting = useRef(false); // a double click must not send a second request
   const [periodConfirmed, setPeriodConfirmed] = useState(false);
   const [job, setJob] = useState(null); // a long run continues in the background on the server
-  const [step, setStep] = useState(1); // 1: Ready to run, 2: Running, 3: Review
+  const [step, setStep] = useState(1); // 1: Ready to run, 2: Running, 3: Review, 4: Submitted
   const [progress, setProgress] = useState(null);
-  const [dialog, setDialog] = useState(null); // { kind: 'exclude' | 'history' | 'slip' | 'loan', ... }
+  const [dialog, setDialog] = useState(null); // { kind: 'exclude' | 'history' | 'slip' | 'loan' | 'submit' | 'submissions', ... }
   const [busy, setBusy] = useState(false);
   const [focus, setFocus] = useState(null); // the employee the review should show
   const openNext = useRef(false); // go to the review once the period is loaded again
+  const [result, setResult] = useState(''); // the submission on the completion screen
+  const pendingList = useRef(null);
   const { addToast } = useToast();
   const [isAssignStructureOpen, setIsAssignStructureOpen] = useState(false);
 
@@ -97,7 +101,9 @@ export function RunPayrollWizard({
           setJob(last);
           setStep(2);
         } else if (openReview) {
-          setStep(3);
+          const done = last?.kind === 'submit' && loaded.submissions.find((s) => s.name === last.submission && s.status === 'Completed');
+          setResult(done ? done.name : '');
+          setStep(done ? 4 : 3);
         } else if (last?.status === 'failed' && loaded.pending.length > 0) {
           setChangedNotice(`The last run failed and saved nothing: ${last.error}`);
         }
@@ -122,7 +128,8 @@ export function RunPayrollWizard({
         if (data?.job?.id === job.id && isActive(data.job)) {
           setProgress(data.job);
         } else {
-          openNext.current = data?.job?.id === job.id && data.job.status === 'done';
+          // A failed submission is explained on the review, a failed preparation on step 1.
+          openNext.current = data?.job?.id === job.id && (data.job.status === 'done' || (data.job.kind === 'submit' && data.job.status === 'failed'));
           if (openNext.current) onRefresh?.();
           setReloads((n) => n + 1); // after a failure step 1 shows the reason
           return;
@@ -237,11 +244,47 @@ export function RunPayrollWizard({
     }
   };
 
+  // One after the other: every answer carries the snapshot for the next request.
+  const recalculateAll = async (employees) => {
+    try {
+      let { snapshot } = eligibility;
+      for (const employee of employees) {
+        const { loaded } = await change(() => payrollApi.recalculateEmployee(company, startDate, endDate, employee, snapshot));
+        snapshot = loaded.snapshot;
+      }
+      addToast(`${people(employees.length)} recalculated. Review the new amounts.`, 'success');
+    } catch (err) {
+      addToast(err.message || 'The drafts could not be recalculated.', 'error');
+      throw err;
+    }
+  };
+
+  const submit = async (run, snapshot) => {
+    let answer;
+    try {
+      answer = (await payrollApi.submitPayroll(run.payroll_entry, snapshot, true)).data;
+    } catch (err) {
+      await refresh();
+      throw err;
+    }
+    setDialog(null);
+    if (answer.job) { setJob(answer.job); setStep(2); return; }
+    await refresh();
+    onRefresh?.();
+    setResult(answer.submission);
+    setStep(4);
+  };
+
   const periodLabel = `${monthNames[month]} ${year}`;
   const supplementaryRuns = new Set((payroll?.runs || []).filter((r) => r.run_type === 'Supplementary').map((r) => r.name));
+  const submitting = job?.kind === 'submit';
+  const submitted = eligibility.submissions.find((s) => s.name === result);
   const locked = busy || isActive(eligibility.job);
   const page = {
-    company, startDate, endDate, periodLabel, payroll, snapshot: eligibility.snapshot, can: actions, busy,
+    company, startDate, endDate, periodLabel, payroll, snapshot: eligibility.snapshot, can: actions, busy, locked, submissions: eligibility.submissions,
+    submit: (run) => setDialog({ kind: 'submit', run }),
+    viewSubmissions: () => setDialog({ kind: 'submissions' }),
+    recalculateAll: (employees) => recalculateAll(employees).catch(() => {}),
     // The server decides again. These only leave out buttons that could not work.
     canExclude: (r) => !!actions.exclude && !locked && ['ready', 'held', 'failed', 'not_prepared'].includes(r.category),
     canReinclude: (r) => !!actions.exclude && !locked && r.category === 'excluded' && !payroll?.submitted_count,
@@ -280,7 +323,7 @@ export function RunPayrollWizard({
         <div>
           <h2 className="text-2xl sm:text-3xl font-heading font-bold text-brand-black dark:text-slate-50 tracking-tight">Run Monthly Payroll</h2>
           <p className="text-sm text-brand-grey">
-            {actions.prepare === false ? 'Review of the monthly payroll. Read only.' : 'Prepare draft salary slips, then review them before official submission.'}
+            {actions.prepare === false ? 'Review of the monthly payroll. Read only.' : 'Prepare draft salary slips, review them, then submit the payroll officially.'}
           </p>
         </div>
         {actions.prepare !== false && (
@@ -421,8 +464,10 @@ export function RunPayrollWizard({
             {progress?.no_worker ? <Clock className="h-7 w-7" /> : <RefreshCw className="h-7 w-7 animate-spin motion-reduce:animate-none" />}
           </div>
           <div className="space-y-2">
-            <h3 className="text-xl font-bold text-brand-black dark:text-slate-50">{progress?.no_worker ? `Payroll for ${periodLabel} is waiting` : `Preparing payroll for ${periodLabel}`}</h3>
-            <p className="text-sm text-brand-grey">Earnings, deductions and loan instalments are calculated, then all draft salary slips are saved together.</p>
+            <h3 className="text-xl font-bold text-brand-black dark:text-slate-50">{progress?.no_worker ? `Payroll for ${periodLabel} is waiting` : `${submitting ? 'Submitting' : 'Preparing'} payroll for ${periodLabel}`}</h3>
+            <p className="text-sm text-brand-grey">{submitting
+              ? 'Salary slips, loan repayments and accounting entries are saved together at the end. If anything fails, nothing is saved.'
+              : 'Earnings, deductions and loan instalments are calculated, then all draft salary slips are saved together.'}</p>
           </div>
           {job && progress && (
             <div data-testid="payroll-progress" role="status" className="space-y-3 text-sm text-gray-700 dark:text-slate-200">
@@ -436,7 +481,7 @@ export function RunPayrollWizard({
               )}
               <p>{progress.stage}{progress.total ? `: ${progress.done} of ${progress.total} employees` : ''}</p>
               <p className="text-brand-grey">This runs in the background. You can leave this page and come back.</p>
-              {progress.status === 'queued' && actions.prepare && <Button variant="secondary" size="sm" onClick={cancelJob}>Cancel Waiting Run</Button>}
+              {progress.status === 'queued' && (submitting ? actions.submit : actions.prepare) && <Button variant="secondary" size="sm" onClick={cancelJob}>Cancel Waiting Run</Button>}
             </div>
           )}
         </div>
@@ -447,9 +492,17 @@ export function RunPayrollWizard({
         <PayrollReview review={review} page={page} focus={focus} onBack={() => setReloads((n) => n + 1)} onViewSalarySlips={onViewSalarySlips} />
       )}
 
+      {step === 4 && submitted && review && (
+        <SubmissionResult submission={submitted} page={page} pending={review.pending.filter((r) => r.can_select).length} onNotify={addToast}
+          onViewSlips={() => { setFocus({ category: 'submitted' }); setStep(3); }} onViewExcluded={() => { setFocus({ category: 'excluded' }); setStep(3); }}
+          onPending={() => { setStep(3); setTimeout(() => pendingList.current?.scrollIntoView?.({ block: 'start' }), 0); }} onHistory={page.viewSubmissions} onOverview={() => setReloads((n) => n + 1)} />
+      )}
+
+      <div ref={pendingList}>
       {!eligibility.loading && review && (step === 3 || (step === 1 && mainCompleted)) && (
         <PendingEmployees rows={review.pending} page={page} onGenerate={(employees) => handleStartPayroll(employees)} />
       )}
+      </div>
 
       {dialog?.kind === 'exclude' && (
         <ExclusionDialog rows={dialog.rows} company={company} periodLabel={periodLabel} payroll={payroll} reasons={eligibility.reasons} onClose={() => setDialog(null)}
@@ -461,6 +514,11 @@ export function RunPayrollWizard({
       )}
       {dialog?.kind === 'history' && <HistoryDialog row={dialog.row} company={company} startDate={startDate} endDate={endDate} payroll={payroll} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'slip' && <SlipPreviewDialog slip={dialog.row} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'submissions' && <SubmissionHistoryDialog submissions={eligibility.submissions} payroll={payroll} onOpen={(name) => { setDialog(null); setResult(name); setStep(4); }} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'submit' && (
+        <SubmitDialog run={dialog.run} periodLabel={periodLabel} onSubmit={(snapshot) => submit(dialog.run, snapshot)} onRecalculate={recalculateAll} onClose={() => setDialog(null)}
+          onReview={(employee) => { setDialog(null); setFocus({ employee, category: 'ready' }); }} />
+      )}
       {dialog?.kind === 'loan' && <LoanDetailModal loanId={dialog.loan} onClose={() => setDialog(null)} />}
 
       <AssignSalaryStructureModal

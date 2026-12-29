@@ -28,12 +28,12 @@ export const payrollOverview = (rows, over = {}) => {
     excluded: missing.map((r) => ({ name: r.employee, employee_name: r.employee_name, reason: r.issue })),
     pending: rows.filter((r) => ['not_prepared', 'failed'].includes(r.category)).map((r) => r.employee),
     exclusion_reasons: ['Negative net pay', 'Loan repayment issue', 'Payment on hold', 'Other'],
-    actions: { prepare: true, exclude: true, prepare_supplementary: true, view_exclusions: true, view_loans: true, ...actions },
+    submissions: [], actions: { submit: true, prepare: true, exclude: true, prepare_supplementary: true, view_exclusions: true, view_loans: true, ...actions },
     payroll: {
       status: drafts ? 'drafts_generated' : 'ready', status_label: drafts ? 'Drafts generated' : 'Ready to process', currency: 'INR', precision: 2,
       total_processed: drafts + n('submitted'), draft_count: drafts, submitted_count: n('submitted'), held_count: n('held'), main_completed: false, main_entry: drafts ? 'PE-1' : null,
       cancelled: [], runs: drafts ? [{ name: 'PE-1', run_type: 'Main', status: 'drafts_generated', status_label: 'Drafts generated', draft_count: drafts, submitted_count: 0 }] : [],
-      submission: { allowed: false, reason: 'Official submission is switched off.' }, ...payroll,
+      submission: { runs: drafts ? [{ payroll_entry: 'PE-1', run_type: 'Main', employees: ready.length, allowed: !n('held', 'failed'), reason: n('held', 'failed') ? 'Correct or exclude every employee who is not ready.' : null }] : [] }, ...payroll,
     },
     review: {
       rows, pending: pendingRows || [],

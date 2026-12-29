@@ -71,6 +71,18 @@ export const payrollApi = {
   getExclusionHistory: (company, startDate, endDate, employee) =>
     callApi('st_automation.api.payroll.get_exclusion_history', { company, start_date: startDate, end_date: endDate, employee }, 'GET'),
 
+  getConfirmation: (payrollEntry) =>
+    callApi('st_automation.api.payroll.get_payroll_confirmation', { payroll_entry_id: payrollEntry }, 'GET'),
+
+  submitPayroll: (payrollEntry, snapshot, confirmed) =>
+    callApi('st_automation.api.payroll.submit_payroll', { payroll_entry_id: payrollEntry, snapshot, confirmed: confirmed ? 1 : 0 }),
+
+  getSubmission: (submission) =>
+    callApi('st_automation.api.payroll.get_payroll_submission', { submission_id: submission }, 'GET'),
+
+  retryPayslips: (submission) =>
+    callApi('st_automation.api.payroll.retry_payslip_emails', { submission_id: submission }),
+
   cancelJob: (company) =>
     callApi('st_automation.api.payroll.cancel_payroll_job', { company }),
 

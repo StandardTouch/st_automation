@@ -64,7 +64,7 @@ export function PayrollDashboard({
   // The server leaves the count out for roles that may not look at loans.
   const showLoans = summary?.active_loans_count != null;
   const banner = {
-    done: { pill: `Completed for ${monthName} ${year}`, title: 'Payroll Completed for this Period' },
+    done: { pill: `${summary?.payroll_status_label || 'Submitted'} · ${monthName} ${year}`, title: summary?.payroll_status === 'payment_completed' ? 'Payroll Paid for this Period' : 'Payroll Submitted for this Period' },
     existing: { pill: summary?.payroll_status_label, title: `Payroll for ${monthName} ${year} is in progress` },
     unknown: { pill: `${monthName} ${year}`, title: 'Monthly Payroll' },
     blocked: { pill: 'Action needed', title: "Payroll isn't ready" },
@@ -139,7 +139,7 @@ export function PayrollDashboard({
             {banner.title}
           </h3>
           <p className="text-sm text-gray-700 dark:text-slate-200">
-            {readyState === 'done' && `Generated and submitted ${summary?.processed_slips_count} salary slips. Total payout: ${formatCurrency(summary?.total_net_payout)}.`}
+            {readyState === 'done' && `${summary?.processed_slips_count} salary slips submitted and accounted. Net payable: ${formatCurrency(summary?.total_net_payout)}.${summary?.payroll_status === 'payment_completed' ? '' : ' The salary payment is still to be made.'}`}
             {readyState === 'existing' && `${summary.draft_count || 0} draft and ${summary.submitted_count || 0} submitted salary slips.${summary.pending_count ? ` ${summary.pending_count} employees still to prepare.` : ''}${summary.excluded_employees_count ? ` ${summary.excluded_employees_count} excluded.` : ''}`}
             {readyState === 'blocked' && `None of the ${activeEmployees} active employees has a salary structure assigned, so payroll cannot run yet.`}
             {readyState === 'partial' && `${missingCount} of ${activeEmployees} active employees have no salary structure and will be skipped.`}

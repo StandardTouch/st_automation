@@ -4,7 +4,7 @@ import { callApi, formatDateTime } from '../../api/client';
 import { payrollApi } from '../../api/payrollApi';
 import { money } from './money';
 
-function useLoaded(request, deps) {
+export function useLoaded(request, deps) {
   const [state, setState] = useState({ data: null, error: '' });
   useEffect(() => {
     let live = true;
@@ -15,7 +15,7 @@ function useLoaded(request, deps) {
   return state;
 }
 
-const Loading = ({ error }) => (error
+export const Loading = ({ error }) => (error
   ? <p role="alert" className="rounded-xl border border-rose-300 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>
   : <p className="text-sm text-brand-grey">Loading…</p>);
 

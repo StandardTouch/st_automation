@@ -218,7 +218,7 @@ describe('Payroll review', () => {
     expect(screen.getByTestId('review-counts')).toHaveTextContent('Ready for submission1Held1Manually excluded1Already submitted1Failed1');
     const submit = screen.getByRole('button', { name: 'Submit Payroll for 1 Employee' });
     expect(submit).toBeDisabled();
-    expect(submit).toHaveAccessibleDescription('Official submission is switched off.');
+    expect(submit).toHaveAccessibleDescription('Correct or exclude every employee who is not ready.');
     await user.click(screen.getByRole('button', { name: 'Held 1' }));
     expect(screen.queryByText('Person 1')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Cancelled 1' }));
@@ -308,6 +308,101 @@ describe('Pending employees', () => {
     await user.click(screen.getByRole('button', { name: 'View Exclusion History of Person 2' }));
     expect(await screen.findByTestId('exclusion-history')).toHaveTextContent(/Excluded: Payment on hold.*by hr@example.comWaiting/);
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+});
+
+describe('Official submission', () => {
+  const ready = [person(1, 'ready'), person(2, 'ready')];
+  const confirmation = (over = {}) => ({ data: {
+    payroll_entry: 'PE-1', company: 'Acme', start_date: '2026-11-01', end_date: '2026-11-30', posting_date: '2026-11-30', run_type: 'Main', currency: 'INR', precision: 2, snapshot: 'PAY1',
+    totals: { employee_count: 2, gross_pay: 200, deductions: 15, loan_principal: 4, loan_interest: 1, loan_other: 0, loan_repayment: 5, employer_contribution: 7, net_pay: 180, rounded_payable: null },
+    counts: { excluded: 1, submitted: 0, missing_structure: 0, not_prepared: 0, pending: 1 },
+    employees: [{ employee: 'E1', employee_name: 'Person 1', gross_pay: 100, deductions: 10, loan_repayment: 0, net_pay: 90 }], excluded: [{ employee: 'E3', employee_name: 'Person 3', reason: 'Payment on hold' }],
+    accounting: { accrual: [{ account: 'Salary - A', debit: 200, credit: 0 }, { account: 'Payable - A', debit: 0, credit: 200 }], loans: [], journal_entries: 1 },
+    blockers: [], changes: [], recalculated: true, can_submit: true, ...over } });
+  const done = { name: 'PAY-SUB-1', payroll_entry: 'PE-1', run_type: 'Main', status: 'Completed', confirmed_by: 'hr@example.com', confirmed_on: '2026-12-01 10:00:00', completed_on: '2026-12-01 10:00:05', changes: [], employee_count: 2, submitted_count: 2, excluded_count: 1, gross_pay: 200, deductions: 15, loan_repayment: 5, employer_contribution: 7, net_pay: 180 };
+  const details = (payslips) => ({ data: { name: 'PAY-SUB-1', documents: { 'Journal Entry': [{ name: 'JV-1', purpose: 'Salary accrual', amount: 200 }] }, can_open: { 'Journal Entry': true, 'Payroll Entry': true }, ledger: [], payslips } });
+  const open = async (user, answers) => {
+    serve({ get_payroll_eligibility: overview(ready), get_payroll_confirmation: confirmation(), ...answers });
+    mountWizard();
+    await user.click(await screen.findByRole('button', { name: /review salary slips/i }));
+    await user.click(screen.getByRole('button', { name: 'Submit Payroll for 2 Employees' }));
+    return within(await screen.findByRole('dialog'));
+  };
+
+  it('submits once, only after the checkbox, and shows the result of the server', async () => {
+    const user = userEvent.setup();
+    const loads = [overview(ready), overview([person(1, 'submitted'), person(2, 'submitted')], { submissions: [done], payroll: { main_completed: true } })];
+    const dialog = await open(user, {
+      get_payroll_eligibility: () => (loads.length > 1 ? loads.shift() : loads[0]),
+      submit_payroll: () => new Promise((r) => { setTimeout(() => r({ data: { submission: 'PAY-SUB-1', job: null } }), 50); }),
+      get_payroll_submission: details({ enabled: true, sent: 1, queued: 0, waiting: 0, failed: 1, no_address: 0, can_retry: true, problems: [{ employee_name: 'Person 2', reason: 'Refused' }] }),
+      retry_payslip_emails: { message: '1 payslip email(s) queued again.' },
+    });
+    const confirm = await dialog.findByRole('button', { name: 'Confirm Official Submission' });
+    expect(confirm).toBeDisabled();
+    expect(dialog.getByTestId('accounting-preview')).toHaveTextContent('Total₹200.00₹200.00');
+    expect(dialog.getByText(/Salary payment is a separate action/)).toBeInTheDocument();
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.click(dialog.getByRole('checkbox', { name: /I have reviewed the selected employees/ }));
+    await user.dblClick(confirm);
+    const result = within(await screen.findByTestId('submission-result'));
+    expect(requests('submit_payroll')).toEqual([{ payroll_entry_id: 'PE-1', snapshot: 'PAY1', confirmed: 1 }]);
+    expect(result.getByRole('heading', { name: 'Payroll Submitted Successfully' })).toHaveFocus();
+    expect(await result.findByText(/The payroll is submitted and correct/)).toBeInTheDocument();
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.click(result.getByRole('button', { name: 'Send Payslips Again' }));
+    expect(requests('retry_payslip_emails')).toHaveLength(1);
+    await user.click(result.getByRole('button', { name: 'View Submission History' }));
+    expect(await screen.findByTestId('submission-history')).toHaveTextContent('PAY-SUB-1');
+  });
+
+  it('explains what blocks the submission, with a link to the record', async () => {
+    const user = userEvent.setup();
+    const dialog = await open(user, { get_payroll_confirmation: confirmation({ can_submit: false, accounting: null, blockers: [{ code: 'account', message: 'The account is not set.', document_type: 'Salary Component', document_name: 'Basic Pay' }] }) });
+    expect(await dialog.findByTestId('submission-blockers')).toHaveTextContent('The account is not set.');
+    expect(dialog.getByRole('link', { name: /Open Salary Component Basic Pay/ })).toHaveAttribute('href', '/app/salary-component/Basic%20Pay');
+    expect(dialog.queryByRole('button', { name: 'Confirm Official Submission' })).toBeNull();
+  });
+
+  it('compares changed amounts and recalculates only those employees', async () => {
+    const user = userEvent.setup();
+    const changes = [{ employee: 'E2', employee_name: 'Person 2', salary_slip: 'SS-2', before: 90, now: 80, difference: -10, reason: 'Updated loan repayment.' }];
+    const answers = [confirmation({ changes, can_submit: false }), confirmation({ snapshot: 'PAY2' })];
+    const dialog = await open(user, { get_payroll_confirmation: () => (answers.length > 1 ? answers.shift() : answers[0]), recalculate_employee: { ...overview(ready, { snapshot: 'SNAP2' }), message: 'Recalculated.' } });
+    expect(await dialog.findByTestId('changed-amounts')).toHaveTextContent('Person 2₹90.00₹80.00−₹10.00Updated loan repayment.');
+    expect(dialog.queryByRole('checkbox')).toBeNull();
+    await user.click(dialog.getByRole('button', { name: 'Recalculate Drafts' }));
+    expect(await dialog.findByRole('button', { name: 'Confirm Official Submission' })).toBeDisabled();
+    expect(requests('recalculate_employee')).toEqual([expect.objectContaining({ employee: 'E2' })]);
+  });
+
+  it('keeps the dialog with the reason after a failure and needs a new confirmation', async () => {
+    const user = userEvent.setup();
+    const dialog = await open(user, { submit_payroll: new Error('The accounting period is closed.') });
+    await user.click(await dialog.findByRole('checkbox'));
+    await user.click(dialog.getByRole('button', { name: 'Confirm Official Submission' }));
+    expect(await dialog.findByText('The accounting period is closed.')).toBeInTheDocument();
+    expect(await dialog.findByRole('checkbox')).not.toBeChecked();
+    expect(screen.queryByTestId('submission-result')).toBeNull();
+  });
+
+  it('shows a failed attempt on the review', async () => {
+    const user = userEvent.setup();
+    const failed = { ...done, status: 'Failed', error: 'Loan repayment failed.' };
+    serve({ get_payroll_eligibility: overview(ready, { submissions: [failed], payroll: { runs: [{ name: 'PE-1', run_type: 'Main', status: 'drafts_generated', status_label: 'Submission failed', draft_count: 2 }] } }) });
+    mountWizard();
+    await user.click(await screen.findByRole('button', { name: /review salary slips/i }));
+    expect(screen.getByTestId('failed-submission')).toHaveTextContent(/No salary slip, loan repayment or accounting entry was saved.*Loan repayment failed\./);
+  });
+
+  it('follows a background submission to the result', async () => {
+    const job = { id: 'J9', kind: 'submit', submission: 'PAY-SUB-1', status: 'running', start_date: '2026-11-01', end_date: '2026-11-30', stage: 'Verifying loan deductions', done: 3, total: 60 };
+    const loads = [overview(ready, { job }), overview([person(1, 'submitted')], { job: { ...job, status: 'done' }, submissions: [done] })];
+    serve({ get_payroll_eligibility: () => (loads.length > 1 ? loads.shift() : loads[0]), get_payroll_progress: { data: { job: { ...job, status: 'done' } } }, get_payroll_submission: details(null) });
+    mountWizard();
+    expect(await screen.findByText('Submitting payroll for November 2026')).toBeInTheDocument();
+    expect(await screen.findByTestId('submission-result', {}, { timeout: 3000 })).toHaveTextContent('Payroll Submitted Successfully');
   });
 });
 

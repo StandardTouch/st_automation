@@ -1,19 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, FileText } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, FileText, History } from 'lucide-react';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { SlipCalculation } from './PayrollDialogs';
 import { CATEGORY, EmployeeName, Figures, ListFilter, PayrollTable, SelectionBar, linkButton, people, useListFilter, useSelection } from './PayrollTable';
+import { FailedAttempt, submitLabel } from './PayrollSubmission';
 import { STATUS_VARIANT, money } from './money';
 
 const TABS = ['ready', 'held', 'excluded', 'submitted', 'failed'];
 
 export function PayrollReview({ review, page, focus, onBack, onViewSalarySlips }) {
   const { payroll } = page;
+  const runs = payroll.submission?.runs || [];
+  const failed = runs.map((run) => payroll.runs.find((r) => r.name === run.payroll_entry)?.status_label === 'Submission failed' && page.submissions.find((s) => s.payroll_entry === run.payroll_entry)).filter(Boolean);
   const [tab, setTab] = useState('all');
   const [expanded, setExpanded] = useState('');
   useEffect(() => { // show the employee that was just re-included or calculated again
-    if (focus) { setTab(focus.category); setExpanded(focus.employee); }
+    if (focus) { setTab(focus.category); setExpanded(focus.employee || ''); }
   }, [focus]);
   const cancelled = (payroll.cancelled || []).map((r) => ({ ...r, key: r.salary_slip, category: 'cancelled' }));
   const rows = tab === 'cancelled' ? cancelled : review.rows.filter((r) => tab === 'all' || r.category === tab);
@@ -70,12 +73,16 @@ export function PayrollReview({ review, page, focus, onBack, onViewSalarySlips }
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" icon={ArrowLeft} onClick={onBack}>Back</Button>
             <Button variant="secondary" icon={FileText} onClick={onViewSalarySlips}>All Salary Slips</Button>
-            {payroll.draft_count > 0 && <Button variant="primary" icon={CheckCircle2} disabled aria-describedby="submission-reason">Submit Payroll for {people(c.ready)}</Button>}
+            {page.submissions.length > 0 && <Button variant="secondary" icon={History} onClick={page.viewSubmissions}>Submission History</Button>}
+            {runs.map((run) => (
+              <Button key={run.payroll_entry} variant="primary" icon={CheckCircle2} disabled={!run.allowed || page.locked} aria-describedby={run.reason ? `reason-${run.payroll_entry}` : undefined} onClick={() => page.submit(run)}>{submitLabel(run, run.employees)}</Button>
+            ))}
           </div>
         </div>
-        {payroll.draft_count > 0 && payroll.submission?.reason && (
-          <p id="submission-reason" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{payroll.submission.reason}</p>
-        )}
+        {runs.filter((r) => r.reason).map((r) => (
+          <p key={r.payroll_entry} id={`reason-${r.payroll_entry}`} className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{runs.length > 1 ? `${r.payroll_entry}: ` : ''}{r.reason}</p>
+        ))}
+        {failed.map((s) => <FailedAttempt key={s.name} submission={s} payroll={payroll} busy={page.busy} onRecalculate={page.can.prepare ? page.recalculateAll : undefined} />)}
         <section aria-label="Employees" data-testid="review-counts" className="space-y-2">
           <h4 className="text-sm font-bold text-brand-grey">Employees</h4>
           <Figures columns="grid-cols-2 sm:grid-cols-3 xl:grid-cols-6" items={[
