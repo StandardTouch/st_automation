@@ -13,11 +13,11 @@ from contextlib import contextmanager
 import json
 
 import frappe
-from frappe.utils import add_days, flt, getdate, nowdate, strip_html
+from frappe.utils import CallbackManager, add_days, flt, getdate, nowdate, strip_html
 from rq.timeouts import JobTimeoutException
 
 from st_automation.payroll import access, eligibility, exclusions, period, reconcile
-from st_automation.payroll.extensions import loan_scope, service
+from st_automation.payroll.extensions import loan_scope, service, share_loan
 from st_automation.payroll.lock import payroll_lock
 
 
@@ -144,11 +144,13 @@ def changed_amounts(payroll_entry):
 	return changes
 
 
-def calculate_in(entry, employee, replaces=None):
-	"""Calculate one slip for an existing run, as if the slip it replaces did not exist. Rolls back."""
-	with _undone():
+def calculate_in(entry, employee, replaces=None, nested=False):
+	"""Calculate one slip for an existing run, as if the slip it replaces did not exist. Rolls back:
+	the whole transaction, or with `nested` only what happened here."""
+	with undone(nested):
 		if replaces:
-			frappe.db.delete("Salary Slip", {"name": replaces})  # HRMS allows one slip per employee and period
+			# HRMS allows one slip per employee and period. No other connection ever sees it missing.
+			frappe.db.delete("Salary Slip", {"name": replaces})
 		return _calculate_slip(frappe.get_doc("Payroll Entry", entry), employee)
 
 
@@ -168,6 +170,10 @@ def _amounts(slip):
 		for row in slip.get(table) or []:
 			key = f"{table}: {row.get(label)}"
 			out[key] = flt(out.get(key, 0) + flt(row.get(amount)), 6)
+	for row in slip.get("loans") or []:
+		for part in ("principal_amount", "interest_amount"):
+			key = f"loans: {row.get('loan')}: {part}"
+			out[key] = flt(out.get(key, 0) + flt(row.get(part)), 6)
 	return out
 
 
@@ -199,7 +205,7 @@ def calculate(values, employees, progress=None):
 		if progress:
 			progress(i, len(employees), "Calculating salary slips")
 		try:
-			with _undone():
+			with undone():
 				entry = _new_entry(values, [employee])
 				entry.insert(ignore_permissions=True)
 				calculated[employee] = _calculate_slip(entry, employee)
@@ -216,13 +222,13 @@ def calculate(values, employees, progress=None):
 
 
 def _calculate_slip(entry, employee):
-	"""The complete slip as HRMS calculates it. Must run inside `_undone`."""
-	loans = frappe.get_all("Loan", loan_filters(entry.company, [employee]), pluck="name") if frappe.db.exists("DocType", "Loan") else []
+	"""The complete slip as HRMS calculates it. Must run inside `undone`."""
+	loans = salary_loans(entry.company, [employee])
 	for loan in loans:
-		_open_loan(loan, entry.end_date)
+		open_loan(loan, entry.end_date)
 	slip = _new_slip(entry, employee)
 	with loan_scope(loans):
-		_catch_up(loans, entry.end_date)
+		catch_up(loans, entry.end_date)
 		slip.insert(ignore_permissions=True)
 		if loans:
 			# The first pass read the loans before it raised the demands: read them again.
@@ -232,7 +238,11 @@ def _calculate_slip(entry, employee):
 	return {k: v for k, v in slip.as_dict(no_default_fields=True).items() if not k.startswith("__")} | {"doctype": "Salary Slip"}
 
 
-def _catch_up(loans, end_date):
+def salary_loans(company, employees):
+	return frappe.get_all("Loan", loan_filters(company, employees), pluck="name", order_by="name") if frappe.db.exists("DocType", "Loan") else []
+
+
+def catch_up(loans, end_date):
 	"""Raise the instalments that are due by now. HRMS posts interest first and instalments after, so
 	if the daily job of Lending is behind, it would miss the penalty days that already passed."""
 	if not loans or not frappe.db.exists("DocType", "Process Loan Demand"):
@@ -243,12 +253,12 @@ def _catch_up(loans, end_date):
 		process_daily_loan_demands(min(getdate(end_date), getdate(nowdate())), loan.loan_product, loan.name)
 
 
-def _open_loan(name, end_date):
+def open_loan(name, end_date, action="prepare"):
 	"""Lending asks for read permission on each loan it calculates, and has no other way in. Payroll
-	roles have no such right, so the loan is shared with the session user inside the transaction that
-	is about to be undone. The share is never committed and nobody else can see it."""
+	roles have no such right, so the loan is shared with the session user inside the transaction. The
+	share is never committed: drafting undoes it, submission removes it before the commit."""
 	doc = frappe.get_doc("Loan", name)
-	access.require_document("prepare", doc)
+	access.require_document(action, doc)
 	misdated = frappe.get_all("Loan Demand", {
 		"loan": name, "docstatus": 1, "demand_type": ["in", ["Penalty", "Additional Interest"]],
 		"demand_date": ["between", [add_days(nowdate(), 1), end_date]], "outstanding_amount": [">", 0],
@@ -256,18 +266,28 @@ def _open_loan(name, end_date):
 	if misdated:
 		frappe.throw(f"Loan {name} already carries penalties for days that have not passed, such as {misdated[0]}. Correct them in Lending first.")
 	if not frappe.has_permission("Loan", "read", doc=doc):
-		share = frappe.get_doc({"doctype": "DocShare", "user": frappe.session.user, "share_doctype": "Loan", "share_name": name, "read": 1})
-		share.name = frappe.generate_hash(length=10)
-		share.db_insert()
+		return share_loan(name)
 
 
 @contextmanager
-def _undone():
+def undone(nested=False):
 	"""Undo everything in the block, including what it queued for after the commit."""
+	if not nested:
+		try:
+			yield
+		finally:
+			frappe.db.rollback()
+		return
+	# A rollback to a savepoint keeps the queued callbacks, so the block gets its own.
+	db = frappe.local.db
+	queued = db.before_commit, db.after_commit
+	db.before_commit, db.after_commit = CallbackManager(), CallbackManager()
+	db.savepoint("st_payroll_nested")
 	try:
 		yield
 	finally:
-		frappe.db.rollback()
+		db.before_commit, db.after_commit = queued
+		db.rollback(save_point="st_payroll_nested")
 
 
 def _new_entry(values, employees):

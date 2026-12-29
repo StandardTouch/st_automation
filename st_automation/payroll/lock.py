@@ -29,7 +29,7 @@ def payroll_lock(company):
 	"""Hold the lock for one unit of work. The caller commits inside the block."""
 	if frappe.db.sql("select get_lock(%s, 0)", _name(company))[0][0] != 1:
 		frappe.throw(
-			f"Payroll for {company} is already being processed. Wait for it to finish, then refresh.",
+			f"Payroll for {company.removesuffix(' (start)')} is already being processed. Wait for it to finish, then refresh.",
 			PayrollLocked,
 		)
 	try:

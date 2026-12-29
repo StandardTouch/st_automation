@@ -15,6 +15,7 @@ ROLES = {
 	"exclude": {"Payroll Manager", "HR Manager", "System Manager"},
 	"view_exclusions": {"Payroll Manager", "HR Manager", "Accounts Manager", "System Manager"},
 	"submit": {"HR Manager", "System Manager"},
+	"view_accounting": {"HR Manager", "Accounts Manager", "System Manager"},
 	"view_loans": {"Payroll Manager", "HR Manager", "Accounts Manager", "System Manager", "Loan Manager"},
 }
 

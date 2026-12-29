@@ -97,4 +97,6 @@ extend_doctype_class = {
 	"Loan Demand": ["st_automation.payroll.extensions.NoFuturePenalty"],
 	"Loan Interest Accrual": ["st_automation.payroll.extensions.NoFuturePenalty"],
 	"Process Loan Demand": ["st_automation.payroll.extensions.ScopedLoanDocument"],
+	"Loan Repayment": ["st_automation.payroll.extensions.ScopedLoanRepayment"],
+	"Process Loan Classification": ["st_automation.payroll.extensions.ClassifiedAfterPayroll"],
 }

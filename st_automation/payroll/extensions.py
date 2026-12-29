@@ -17,7 +17,7 @@ def _flag(name, value):
 
 
 def service():
-	"""Marks the current request as the payroll service. Only payroll/drafts.py and payroll/corrections.py open it."""
+	"""Marks the current request as the payroll service. Only the modules of this package open it."""
 	return _flag("st_payroll_service", True)
 
 
@@ -25,8 +25,13 @@ def in_service():
 	return bool(frappe.flags.get("st_payroll_service"))
 
 
+def without_native_email():
+	"""HRMS emails a slip while it is being submitted, unless it knows that a Payroll Entry does it."""
+	return _flag("via_payroll_entry", True)
+
+
 def loan_scope(loans):
-	"""Let the payroll service raise demands and accruals for exactly these loans.
+	"""Let the payroll service raise demands and accruals, and book repayments, for exactly these loans.
 
 	The session user does not change and `ignore_permissions` is not used, so any other loan,
 	document type or action is still checked normally.
@@ -34,11 +39,23 @@ def loan_scope(loans):
 	return _flag("st_loan_scope", frozenset(loans))
 
 
+def share_loan(name, **rights):
+	"""Give the session user access to one loan inside the open transaction. The caller deletes the
+	returned DocShare before the commit, so nobody else ever sees it."""
+	share = frappe.get_doc({"doctype": "DocShare", "user": frappe.session.user, "share_doctype": "Loan", "share_name": name, "read": 1, **rights})
+	share.name = frappe.generate_hash(length=10)
+	share.db_insert()
+	return share.name
+
+
 class ScopedLoanDocument:
 	"""Loan Demand, Loan Interest Accrual and the two process documents that create them."""
 
+	_loan_field = "loan"
+	_loan_rights = ("create", "write", "submit")
+
 	def _in_loan_scope(self, permtype):
-		return permtype in ("create", "write", "submit") and self.get("loan") in (frappe.flags.get("st_loan_scope") or ())
+		return permtype in self._loan_rights and self.get(self._loan_field) in (frappe.flags.get("st_loan_scope") or ())
 
 	def has_permission(self, permtype="read", **kwargs):
 		return self._in_loan_scope(permtype) or super().has_permission(permtype, **kwargs)
@@ -48,10 +65,43 @@ class ScopedLoanDocument:
 			super()._check_transition_permission(permtype)
 
 
+class ScopedLoanRepayment(ScopedLoanDocument):
+	"""HRMS books the repayment as the user who submits the salary slip."""
+
+	_loan_field = "against_loan"
+
+
+class ClassifiedAfterPayroll(ScopedLoanDocument):
+	"""Process Loan Classification. Lending updates the overdue days of a repaid loan in a job after the
+	commit, as the user who submitted. That user may do it only for a loan their payroll just repaid."""
+
+	def _in_loan_scope(self, permtype):
+		return super()._in_loan_scope(permtype) or (permtype in self._loan_rights and self._repaid_by_payroll())
+
+	def on_submit(self):
+		if frappe.has_permission("Loan", "write", self.loan) or not self._in_loan_scope("submit"):
+			return super().on_submit()
+		share = share_loan(self.loan, write=1)  # Lending asks for write permission on the loan it classifies
+		try:
+			super().on_submit()
+		finally:
+			frappe.db.delete("DocShare", {"name": share})
+
+	def _repaid_by_payroll(self):
+		return bool(self.loan and frappe.db.sql(
+			"""select 1 from `tabLoan Repayment` r join `tabSalary Slip Loan` l on l.loan_repayment_entry = r.name
+			where r.against_loan = %s and r.docstatus = 1 and r.owner = %s and date(r.value_date) = %s limit 1""",
+			(self.loan, frappe.session.user, getdate(self.posting_date)),
+		))
+
+
 class NoFuturePenalty(ScopedLoanDocument):
 	"""Loan Demand and Loan Interest Accrual. For a month that is not over, Lending charges penalties
 	up to the period end as if nothing would be paid before. Only days that have passed count: the
 	penalty for an overdue day is due the day after, so a demand dated after today is not saved."""
+
+	# A repayment takes back what was raised for days after it, for example when it closes the loan.
+	_loan_rights = (*ScopedLoanDocument._loan_rights, "cancel")
 
 	def _penalty_not_due(self):
 		if not self._in_loan_scope("submit"):
@@ -130,6 +180,25 @@ class ManagedPayrollEntry:
 		if self.get("st_managed"):
 			self._service_only()
 		return super().submit_salary_slips()
+
+	def get_sal_slip_list(self, ss_status, *args, **kwargs):
+		"""The accounting preview reads the drafts as if they were submitted. It is always rolled back."""
+		if ss_status == 1 and self.flags.st_preview:
+			ss_status = 0
+		return super().get_sal_slip_list(ss_status, *args, **kwargs)
+
+	def make_journal_entry(self, *args, **kwargs):
+		"""ERPNext puts a Journal Entry with more than 100 rows in a queue instead of submitting it. In the
+		payroll service it belongs to the same transaction as the salary slips, so only the queue is skipped."""
+		if not (self.get("st_managed") and in_service() and kwargs.get("submit_journal_entry")):
+			return super().make_journal_entry(*args, **kwargs)
+		slips = kwargs.pop("submitted_salary_slips", None)
+		journal = super().make_journal_entry(*args, **{**kwargs, "submit_journal_entry": False})
+		journal._submit()
+		if slips:
+			self.set_journal_entry_in_salary_slips(slips, jv_name=journal.name)
+		self.flags.st_journals = [*(self.flags.st_journals or []), journal.name]
+		return journal
 
 	def get_linked_salary_slips(self):
 		"""HRMS cancels and deletes these when a run is cancelled. Slips discarded by an exclusion or a
