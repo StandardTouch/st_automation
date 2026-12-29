@@ -611,6 +611,8 @@ def _new_employee_loan(emp_data, amount, tenure, moratorium, monthly_repayment_a
 		"moratorium_tenure": moratorium,
 		"repay_from_salary": 1,
 		"posting_date": date,
+		# Lending leaves it empty on interest-free loans and then cannot book their penalties.
+		"cost_center": frappe.get_cached_value("Company", company, "cost_center"),
 	})
 	return loan
 

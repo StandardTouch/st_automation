@@ -34,6 +34,8 @@ class TestLending(PayrollCase):
 		with as_user("payroll"):
 			r = self.create(disburse=0)
 		self.assertEqual(r["status"], "success", r["message"])
+		# Also on an interest-free loan: Lending needs it to book penalties.
+		self.assertTrue(frappe.db.get_value("Loan", r["data"]["loan_name"], "cost_center"))
 		return r["data"]["loan_name"]
 
 	def denied(self, call):
