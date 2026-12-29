@@ -16,7 +16,7 @@ import { useToast } from '../../components/common/Toast';
 import { STATUS_VARIANT } from './money';
 import { payrollApi } from '../../api/payrollApi';
 
-const NO_ELIGIBILITY = { loading: false, error: '', eligible: [], excluded: [], notApplicable: [], pending: [], payroll: null, review: null, actions: {}, reasons: [], job: null, submissions: [], snapshot: '' };
+const NO_ELIGIBILITY = { loading: false, error: '', eligible: [], excluded: [], notApplicable: [], pending: [], payroll: null, review: null, actions: {}, reasons: [], job: null, submissions: [], snapshot: '', testMode: false };
 
 const isActive = (job) => job?.status === 'queued' || job?.status === 'running';
 
@@ -34,6 +34,7 @@ const toEligibility = (data = {}) => ({
   reasons: data.exclusion_reasons || [],
   submissions: data.submissions || [],
   snapshot: data.snapshot || '',
+  testMode: !!data.test_mode,
 });
 
 const slipCounts = (p) => [
@@ -153,7 +154,7 @@ export function RunPayrollWizard({
   const { payroll, review, actions } = eligibility;
   const mainCompleted = !!payroll?.main_completed; // from here on only a supplementary payroll is possible
   const toPrepare = mainCompleted ? 0 : eligibility.pending.length;
-  const blockedBy = toPrepare > 0 && payroll?.main_blocked; // made outside HR Operations, nothing beside it could be submitted
+  const blockedBy = payroll?.main_blocked; // made outside HR Operations, nothing beside it could be submitted
   const allExcluded = !mainCompleted && toPrepare === 0 && review?.counts.excluded > 0 && !existing;
   const canStart = !!actions.prepare && !blockedBy && toPrepare > 0 && !eligibility.loading && !eligibility.error && eligibility.pending.length > 0 && !otherJob &&
     periodConfirmed && (eligibility.excluded.length === 0 || ackPartial);
@@ -309,6 +310,31 @@ export function RunPayrollWizard({
     },
   };
 
+  const oldRuns = payroll?.old_drafts || [];
+  const discardOldDrafts = async () => {
+    const slips = payroll.runs.filter((r) => oldRuns.includes(r.name)).reduce((n, r) => n + r.total_processed, 0);
+    const ok = await confirmAction({
+      title: 'Discard Old Drafts',
+      message: `${slips} draft salary slip${slips === 1 ? '' : 's'} of ${oldRuns.join(' and ')} (${company}, ${periodLabel}) will be cancelled. They stay as cancelled records but cannot be used again. Nothing was paid or booked for them.`,
+      confirmLabel: 'Discard Old Drafts',
+    });
+    if (!ok) return;
+    try {
+      addToast((await change(() => payrollApi.discardOldDrafts(company, startDate, endDate, eligibility.snapshot))).message, 'success');
+      setStep(1);
+    } catch (err) {
+      addToast(err.message, 'error');
+    }
+  };
+  const blockedNotice = (blockedBy || oldRuns.length > 0) && !eligibility.loading && (
+    <div data-testid="main-blocked" className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+      {oldRuns.length > 0
+        ? <p>Payroll {oldRuns.join(' and ')} of this period was not prepared in HR Operations. Its draft salary slips cannot be submitted here. Discard them, then generate new drafts.</p>
+        : <p>Payroll {blockedBy} of this period was not prepared in HR Operations and is not completed. No more salary slips can be prepared beside it. Complete or cancel that payroll in Desk first.</p>}
+      {oldRuns.length > 0 && actions.exclude && <Button variant="secondary" size="sm" className="shrink-0" onClick={discardOldDrafts} disabled={locked}>Discard Old Drafts</Button>}
+    </div>
+  );
+
   const cancelJob = async () => {
     try {
       addToast((await payrollApi.cancelJob(company)).message, 'success');
@@ -331,6 +357,10 @@ export function RunPayrollWizard({
           <Button variant="secondary" size="sm" onClick={() => setIsAssignStructureOpen(true)}>Assign Structure</Button>
         )}
       </div>
+
+      {eligibility.testMode && (
+        <p data-testid="test-mode" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">Payroll test mode is on: every past and future month can be submitted. Submissions still post real accounting entries. Switch it off before real salaries are paid.</p>
+      )}
 
       {/* Step 1: Pre-run Verification */}
       {step === 1 && (
@@ -438,9 +468,7 @@ export function RunPayrollWizard({
                 {otherJob && (
                   <p data-testid="other-job" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900">Payroll for {otherJob.start_date} to {otherJob.end_date} is being prepared for this company. Wait for it to finish.</p>
                 )}
-                {blockedBy && (
-                  <p data-testid="main-blocked" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900">Payroll {blockedBy} of this period was not prepared in HR Operations and is not completed. No more salary slips can be prepared beside it. Complete or cancel that payroll in Desk first.</p>
-                )}
+                {blockedNotice}
                 {toPrepare > 0 && actions.prepare && !otherJob && !blockedBy && (
                   <label className="flex items-start gap-2 cursor-pointer rounded-xl border border-gray-200 dark:border-slate-700 p-3">
                     <input type="checkbox" data-testid="confirm-period" checked={periodConfirmed} onChange={(e) => setPeriodConfirmed(e.target.checked)} className="mt-1" />
@@ -492,6 +520,7 @@ export function RunPayrollWizard({
       )}
 
       {/* Step 3: Review */}
+      {step === 3 && blockedNotice}
       {step === 3 && review && payroll && (
         <PayrollReview review={review} page={page} focus={focus} onBack={() => setReloads((n) => n + 1)} onViewSalarySlips={onViewSalarySlips} />
       )}

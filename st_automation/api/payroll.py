@@ -49,6 +49,7 @@ def _overview(company, start_date, end_date):
 		"pending_count": len(people["pending"]),
 		"payroll": state,
 		"review": reviewed,
+		"test_mode": period.test_mode(),
 		"actions": {a: access.can(a) for a in ("prepare", "exclude", "prepare_supplementary", "view_exclusions", "view_loans", "submit")},
 		"exclusion_reasons": exclusions.reasons(),
 		"job": jobs.state(company),
@@ -698,6 +699,14 @@ def exclude_employees(company, start_date, end_date, employees, reason, remarks=
 	return _correction(
 		lambda: corrections.exclude(company, start_date, end_date, employees, reason, remarks, snapshot),
 		lambda names: f"{len(names)} employee(s) excluded from this payroll.", (company, start_date, end_date))
+
+
+@frappe.whitelist(methods=["POST"])
+def discard_old_drafts(company, start_date, end_date, snapshot=None):
+	"""Cancel draft payrolls of the period that were made outside HR Operations. They stay as records."""
+	return _correction(
+		lambda: corrections.discard_old_drafts(company, start_date, end_date, snapshot),
+		lambda n: f"{n} old draft salary slip(s) discarded. You can prepare this payroll now.", (company, start_date, end_date))
 
 
 @frappe.whitelist()
