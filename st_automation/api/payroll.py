@@ -1009,6 +1009,12 @@ def get_loan_details(loan_name):
 	"""What the loan window shows of one employee loan. Never the complete Loan document."""
 	loan = access.require_loan("view_loans", loan_name)
 	try:
+		from lending.loan_management.doctype.loan_repayment.loan_repayment import get_pending_principal_amount
+
+		# Money that comes in early gets a demand of its own amount, so compare with the instalment.
+		paid = {str(getdate(date)): safe_float(amount) for date, amount in frappe.db.sql(
+			"""select demand_date, sum(demand_amount - outstanding_amount) from `tabLoan Demand`
+			where loan = %s and docstatus = 1 and demand_type = 'EMI' group by demand_date""", loan.name)}
 		schedule = frappe.db.get_value("Loan Repayment Schedule", {"loan": loan.name, "docstatus": 1}, order_by="creation desc")
 		return success_response({
 			**{f: loan.get(f) for f in (
@@ -1016,9 +1022,10 @@ def get_loan_details(loan_name):
 				"posting_date", "disbursement_date", "repayment_periods",
 			)},
 			"applicant_name": loan.applicant_name or frappe.db.get_value("Employee", loan.applicant, "employee_name"),
-			"repayment_schedule": frappe.get_all(
+			"outstanding_principal": get_pending_principal_amount(loan) if loan.docstatus == 1 else None,
+			"repayment_schedule": [{**row, "is_paid": paid.get(str(row.payment_date), 0) >= safe_float(row.total_payment) - 0.05} for row in frappe.get_all(
 				"Repayment Schedule", filters={"parent": schedule}, fields=["payment_date", "total_payment"], order_by="idx",
-			) if schedule else [],
+			)] if schedule else [],
 		})
 	except Exception as e:
 		return error_response("Error fetching loan details", e)

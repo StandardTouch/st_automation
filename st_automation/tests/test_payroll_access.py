@@ -241,8 +241,8 @@ class TestLoanAccess(AccessCase):
 		with as_user("payroll"):
 			data = api.get_loan_details(self.loan)["data"]
 		self.assertEqual(set(data), {"name", "applicant", "applicant_name", "status", "loan_amount", "monthly_repayment_amount",
-			"total_amount_paid", "posting_date", "disbursement_date", "repayment_periods", "repayment_schedule"})
-		self.assertEqual({frozenset(r) for r in data["repayment_schedule"]}, {frozenset({"payment_date", "total_payment"})})
+			"total_amount_paid", "posting_date", "disbursement_date", "repayment_periods", "repayment_schedule", "outstanding_principal"})
+		self.assertEqual({frozenset(r) for r in data["repayment_schedule"]}, {frozenset({"payment_date", "total_payment", "is_paid"})})
 
 	def test_company_and_employee_limits(self):
 		for case, visible in ((("Company", OTHER, "Loan"), False), (("Company", COMPANY, "Loan"), True), (("Company", OTHER, "Employee"), False),

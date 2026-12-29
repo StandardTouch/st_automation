@@ -712,6 +712,18 @@ class TestLoans(SubmissionCase):
 		start = max(i for i, q in enumerate(seen[:slips]) if q == "rollback")
 		self.assertEqual([q for q in seen[start + 1:lock] if q.startswith("select") and not q.endswith("for update")], [])
 
+	def test_loan_window_shows_what_was_paid(self):
+		e, loan = self.unbooked("B", 50000, periods=10)
+		self.journal((frappe.db.get_value("Loan", loan, "loan_account"), 50000, loan), (fx.account(COMPANY, fx.ABBR, "STPT Opening", "Current Liabilities", "Liability"), -50000, None))
+		seen = lambda: (lambda d: (d["outstanding_principal"], [r["is_paid"] for r in d["repayment_schedule"]]))(api.get_loan_details(loan)["data"])  # noqa: E731
+		self.repay(loan, 1000)  # before Lending asks for the instalment: an extra payment
+		self.assertEqual(seen(), (49000, [False] * 10))
+		fx.post_loan(loan)
+		self.repay(loan, 2000)  # a part of the instalment
+		self.assertEqual(seen(), (47000, [False] * 10))
+		self.submit(self.generate()["payroll_entry"])
+		self.assertEqual(seen(), (44000, [True] + [False] * 9))
+
 	def test_two_months_in_a_row(self):
 		e, loan = self.borrower(first_due=fx.month(-2)[1])
 		last = self.period
