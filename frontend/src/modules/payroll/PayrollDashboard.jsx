@@ -6,10 +6,13 @@ import {
 import { StatCard } from '../../components/common/StatCard';
 import { Button } from '../../components/common/Button';
 import { Badge } from '../../components/common/Badge';
-import { formatCurrency, formatDate } from '../../api/client';
+import { formatDate } from '../../api/client';
+import { money } from './money';
 
 export function PayrollDashboard({
   summary,
+  error = '',
+  readOnly = false,
   isLoading,
   month,
   year,
@@ -36,6 +39,7 @@ export function PayrollDashboard({
   const currentYear = new Date().getFullYear();
   const years = [currentYear - 1, currentYear, currentYear + 1];
 
+  const formatCurrency = (amount) => money(amount, summary || undefined);
   const readinessScore = summary?.readiness_score || 0;
   const activeEmployees = summary?.active_employees || 0;
   const missingCount = summary?.missing_structure_count ?? 0;
@@ -43,8 +47,12 @@ export function PayrollDashboard({
   // Backend run_payroll_and_report already rejects a run with zero eligible
   // employees, so that case disables the button. Partial coverage is allowed
   // (existing behavior) but is shown as a warning, never as "Ready".
+  // Salary slips that already exist win over readiness: the status comes from the documents.
+  const hasPayroll = summary?.payroll_status && !['ready', 'nothing_to_process'].includes(summary.payroll_status);
   const readyState = summary?.is_fully_processed
     ? 'done'
+    : hasPayroll
+      ? 'existing'
     : (!summary || activeEmployees === 0)
       ? 'unknown'
       : assignedCount === 0
@@ -53,8 +61,11 @@ export function PayrollDashboard({
           ? 'partial'
           : 'ready';
   const monthName = months.find(m => m.num === month)?.name;
+  // The server leaves the count out for roles that may not look at loans.
+  const showLoans = summary?.active_loans_count != null;
   const banner = {
-    done: { pill: `Completed for ${monthName} ${year}`, title: 'Payroll Completed for this Period' },
+    done: { pill: `${summary?.payroll_status_label || 'Submitted'} · ${monthName} ${year}`, title: summary?.payroll_status === 'payment_completed' ? 'Payroll Paid for this Period' : 'Payroll Submitted for this Period' },
+    existing: { pill: summary?.payroll_status_label, title: `Payroll for ${monthName} ${year} is in progress` },
     unknown: { pill: `${monthName} ${year}`, title: 'Monthly Payroll' },
     blocked: { pill: 'Action needed', title: "Payroll isn't ready" },
     partial: { pill: `Partly ready · ${missingCount} need setup`, title: 'Payroll can run for some employees' },
@@ -67,7 +78,7 @@ export function PayrollDashboard({
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl sm:text-3xl font-heading font-bold text-brand-black dark:text-slate-50 tracking-tight">Payroll Command Center</h2>
-          <p className="text-sm text-brand-grey">At-a-glance monthly readiness, incentives, and 1-click execution.</p>
+          <p className="text-sm text-brand-grey">{readOnly ? 'Monthly payroll status and totals. Read only.' : 'At-a-glance monthly readiness, incentives, and 1-click execution.'}</p>
         </div>
 
         {/* Period Selector */}
@@ -102,6 +113,10 @@ export function PayrollDashboard({
         </div>
       </div>
 
+      {error && !summary ? (
+        <p role="alert" data-testid="payroll-refused" className="rounded-xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-800">{error}</p>
+      ) : (
+      <>
       {/* Main Action Banner: Run Payroll */}
       <div className="glass-panel rounded-3xl p-6 border border-brand-red/30 bg-white dark:bg-slate-800 shadow-sm relative overflow-hidden flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
         <div className="space-y-2 z-10 max-w-xl">
@@ -124,16 +139,18 @@ export function PayrollDashboard({
             {banner.title}
           </h3>
           <p className="text-sm text-gray-700 dark:text-slate-200">
-            {readyState === 'done' && `Generated and submitted ${summary?.processed_slips_count} salary slips. Total payout: ${formatCurrency(summary?.total_net_payout)}.`}
+            {readyState === 'done' && `${summary?.processed_slips_count} salary slips submitted and accounted. Net payable: ${formatCurrency(summary?.total_net_payout)}.${summary?.payroll_status === 'payment_completed' ? '' : ' The salary payment is still to be made.'}`}
+            {readyState === 'existing' && `${summary.draft_count || 0} draft and ${summary.submitted_count || 0} submitted salary slips.${summary.pending_count ? ` ${summary.pending_count} employees still to prepare.` : ''}${summary.excluded_employees_count ? ` ${summary.excluded_employees_count} excluded.` : ''}`}
             {readyState === 'blocked' && `None of the ${activeEmployees} active employees has a salary structure assigned, so payroll cannot run yet.`}
             {readyState === 'partial' && `${missingCount} of ${activeEmployees} active employees have no salary structure and will be skipped.`}
-            {readyState === 'ready' && 'Our 1-click runner creates salary slips, adds bonuses, and submits for all active employees.'}
+            {readyState === 'ready' && 'Prepares draft salary slips with bonuses and loan instalments for review.'}
+            {readyState === 'existing' && ` Gross ${formatCurrency(summary.total_gross)}, deductions ${formatCurrency(summary.total_deductions)}, net ${formatCurrency(summary.total_net_payout)}.${summary.draft_count ? ' Drafts are provisional.' : ''}`}
             {readyState === 'unknown' && (isLoading ? 'Loading payroll readiness…' : 'No active employees found for this company.')}
           </p>
         </div>
 
         <div className="flex flex-col sm:flex-row items-center gap-3 z-10 w-full md:w-auto">
-          {readyState === 'blocked' ? (
+          {readOnly ? (hasPayroll && <Button size="lg" variant="secondary" onClick={onRunPayroll} className="w-full sm:w-auto">Review Payroll</Button>) : readyState === 'blocked' ? (
             <Button
               size="lg"
               variant="primary"
@@ -152,10 +169,10 @@ export function PayrollDashboard({
               disabled={readyState === 'unknown'}
               className="shadow-glow w-full sm:w-auto"
             >
-              {readyState === 'done' ? 'Re-Run / Review Payroll' : readyState === 'partial' ? 'Review & Run Payroll' : 'Run Payroll Now'}
+              {readyState === 'done' || readyState === 'existing' ? 'Review Payroll' : readyState === 'partial' ? 'Review & Run Payroll' : 'Run Payroll Now'}
             </Button>
           )}
-          {(readyState === 'blocked' || readyState === 'partial') && (
+          {!readOnly && (readyState === 'blocked' || readyState === 'partial') && (
             <Button
               size="lg"
               variant="secondary"
@@ -182,7 +199,7 @@ export function PayrollDashboard({
       </div>
 
       {/* Command Center Stat Cards Grid */}
-      <div className={`grid grid-cols-1 sm:grid-cols-2 ${onNewLoan ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-4`}>
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${showLoans ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-4`}>
         <StatCard
           title="Active Employees"
           value={summary?.active_employees || 0}
@@ -205,10 +222,10 @@ export function PayrollDashboard({
           subtitle={`${summary?.pending_incentives_count || 0} bonus entries queued`}
           icon={Gift}
           color="cyan"
-          onClick={onQuickIncentive}
+          onClick={readOnly ? undefined : onQuickIncentive}
         />
 
-        {onNewLoan && <StatCard
+        {showLoans && <StatCard
           title="Active Employee Loans"
           value={summary?.active_loans_count || 0}
           subtitle="Auto-deducting on next payroll"
@@ -221,7 +238,7 @@ export function PayrollDashboard({
       {/* Quick Action Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* Quick Incentive Card */}
-        <div className="glass-panel rounded-2xl p-5 border space-y-3 hover:border-accent/40 transition-all flex flex-col justify-between">
+        {!readOnly && <div className="glass-panel rounded-2xl p-5 border space-y-3 hover:border-accent/40 transition-all flex flex-col justify-between">
           <div className="space-y-2">
             <div className="p-2.5 rounded-xl bg-gray-100 text-brand-red border border-gray-200 dark:bg-slate-800 dark:border-slate-700 w-fit">
               <Gift className="h-5 w-5" />
@@ -239,7 +256,7 @@ export function PayrollDashboard({
               Bulk Upload
             </Button>
           </div>
-        </div>
+        </div>}
 
         {onNewLoan && (
         <div className="glass-panel rounded-2xl p-5 border space-y-3 hover:border-accent/40 transition-all flex flex-col justify-between">
@@ -312,6 +329,8 @@ export function PayrollDashboard({
             </tbody>
           </table>
         </div>
+      )}
+      </>
       )}
     </div>
   );

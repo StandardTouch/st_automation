@@ -1,0 +1,303 @@
+{
+ "actions": [],
+ "autoname": "PAY-EXC-.#####",
+ "creation": "2026-12-28 21:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "employee",
+  "employee_name",
+  "company",
+  "column_break_period",
+  "start_date",
+  "end_date",
+  "status",
+  "active_key",
+  "section_exclusion",
+  "stage",
+  "reason",
+  "remarks",
+  "column_break_exclusion",
+  "excluded_by",
+  "excluded_on",
+  "payroll_entry",
+  "salary_slip",
+  "section_reinclusion",
+  "reincluded_by",
+  "reincluded_on",
+  "column_break_reinclusion",
+  "replacement_slip",
+  "section_supplementary",
+  "supplementary_entry",
+  "supplementary_slip",
+  "column_break_supplementary",
+  "supplementary_by",
+  "supplementary_on",
+  "section_resolution",
+  "resolved_by",
+  "resolved_on",
+  "column_break_resolution",
+  "submission"
+ ],
+ "fields": [
+  {
+   "fieldname": "employee",
+   "label": "Employee",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "Employee",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "employee_name",
+   "label": "Employee Name",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "company",
+   "label": "Company",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "Company",
+   "reqd": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "column_break_period",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "start_date",
+   "label": "Period Start",
+   "fieldtype": "Date",
+   "read_only": 1,
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "end_date",
+   "label": "Period End",
+   "fieldtype": "Date",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "status",
+   "label": "Resolution Status",
+   "fieldtype": "Select",
+   "read_only": 1,
+   "options": "Excluded\nSupplementary Drafted\nRe-included\nExcluded Again\nResolved",
+   "default": "Excluded",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "active_key",
+   "label": "Active Key",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "unique": 1,
+   "hidden": 1,
+   "no_copy": 1,
+   "description": "Set while the exclusion is open. The database refuses a second open exclusion for the same employee and period."
+  },
+  {
+   "fieldname": "section_exclusion",
+   "label": "Exclusion",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "stage",
+   "label": "Exclusion Stage",
+   "fieldtype": "Select",
+   "read_only": 1,
+   "options": "Before Drafts\nDraft Salary Slip\nFailed Calculation\nSupplementary Draft",
+   "reqd": 1
+  },
+  {
+   "fieldname": "reason",
+   "label": "Reason",
+   "fieldtype": "Select",
+   "read_only": 1,
+   "options": "Negative net pay\nLoan repayment issue\nAttendance correction pending\nSalary structure correction pending\nIncentive correction pending\nPayment on hold\nManagement instruction\nEmployee verification pending\nOther",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "remarks",
+   "label": "Remarks",
+   "fieldtype": "Small Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_exclusion",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "excluded_by",
+   "label": "Excluded By",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "fieldname": "excluded_on",
+   "label": "Excluded On",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "payroll_entry",
+   "label": "Original Payroll Entry",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "Payroll Entry"
+  },
+  {
+   "fieldname": "salary_slip",
+   "label": "Original Salary Slip",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "Salary Slip"
+  },
+  {
+   "fieldname": "section_reinclusion",
+   "label": "Re-inclusion",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "reincluded_by",
+   "label": "Re-included By",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "User"
+  },
+  {
+   "fieldname": "reincluded_on",
+   "label": "Re-included On",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_reinclusion",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "replacement_slip",
+   "label": "Replacement Salary Slip",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "Salary Slip"
+  },
+  {
+   "fieldname": "section_supplementary",
+   "label": "Supplementary Payroll",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "supplementary_entry",
+   "label": "Supplementary Payroll Entry",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "Payroll Entry"
+  },
+  {
+   "fieldname": "supplementary_slip",
+   "label": "Supplementary Salary Slip",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "Salary Slip"
+  },
+  {
+   "fieldname": "column_break_supplementary",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "supplementary_by",
+   "label": "Supplementary Prepared By",
+   "fieldtype": "Link",
+   "read_only": 1,
+   "options": "User"
+  },
+  {
+   "fieldname": "supplementary_on",
+   "label": "Supplementary Prepared On",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_resolution",
+   "fieldtype": "Section Break",
+   "label": "Resolution"
+  },
+  {
+   "fieldname": "resolved_by",
+   "fieldtype": "Link",
+   "label": "Resolved By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resolved_on",
+   "fieldtype": "Datetime",
+   "label": "Resolved On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_resolution",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "submission",
+   "fieldtype": "Link",
+   "label": "Payroll Submission",
+   "options": "Payroll Submission",
+   "read_only": 1
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-29 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "stautomation",
+ "name": "Payroll Exclusion",
+ "naming_rule": "Expression (old style)",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "Payroll Manager",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "HR Manager",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "employee_name",
+ "track_changes": 1
+}

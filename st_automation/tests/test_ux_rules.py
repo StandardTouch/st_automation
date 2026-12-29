@@ -13,6 +13,7 @@ from unittest import mock
 import frappe  # noqa: F401  (imported so the module under test can be loaded)
 
 from st_automation.api import payroll, payroll_cli, recruitment
+from st_automation.payroll import drafts, eligibility
 
 
 def setUpModule():
@@ -39,7 +40,7 @@ START, END = "2026-11-01", "2026-11-30"
 
 
 def classify(employees, assignments, structures=GOOD):
-	return payroll._classify_payroll_employees(employees, assignments, structures, START, END)
+	return eligibility.classify(employees, assignments, structures, START, END)
 
 
 def names(rows):
@@ -110,7 +111,7 @@ class TestPayrollEligibilityClassification(unittest.TestCase):
 
 class TestPayrollSnapshotAndRules(unittest.TestCase):
 	def snap(self, eligible, excluded, start=START, end=END, company="Acme"):
-		return payroll._eligibility_snapshot(company, start, end, eligible, excluded)
+		return eligibility.snapshot_of(company, start, end, eligible, excluded)
 
 	def el(self, n, struct="Basic", asg=None):
 		return {"name": f"E{n}", "salary_structure": struct, "assignment": asg or f"A{n}"}
@@ -136,17 +137,17 @@ class TestPayrollSnapshotAndRules(unittest.TestCase):
 		return {"eligible": eligible, "excluded": excluded, "not_applicable": []}
 
 	def err(self, eligible, excluded, supplied="CUR", ack=None, current="CUR"):
-		return payroll._partial_payroll_error(self.result(eligible, excluded), current, supplied, ack)
+		return eligibility.confirmation_error(self.result(eligible, excluded), current, supplied, ack)
 
 	def test_nobody_eligible_is_rejected(self):
 		self.assertIn("No employees are eligible", self.err([], [self.ex(1)], ack=["E1"]))
 
 	def test_missing_snapshot_is_rejected(self):
-		self.assertIn("changed or was not confirmed", self.err([self.el(1)], [], supplied=None))
+		self.assertIn("changed, or were not confirmed", self.err([self.el(1)], [], supplied=None))
 
 	def test_stale_snapshot_invalidates_previous_acknowledgement(self):
 		msg = self.err([self.el(1)], [self.ex(2)], supplied="OLD", ack=["E2"])
-		self.assertIn("changed or was not confirmed", msg)
+		self.assertIn("changed, or were not confirmed", msg)
 
 	def test_new_excluded_employee_needs_new_acknowledgement(self):
 		# snapshot matches (user re-confirmed) but ack list predates E3
@@ -161,9 +162,9 @@ class TestPayrollSnapshotAndRules(unittest.TestCase):
 		self.assertIsNone(self.err([self.el(1)], []))
 
 	def test_as_list_accepts_json_string_and_garbage(self):
-		self.assertEqual(payroll._as_list('["E1","E2"]'), ["E1", "E2"])
-		self.assertEqual(payroll._as_list("not json"), [])
-		self.assertEqual(payroll._as_list(None), [])
+		self.assertEqual(eligibility.as_list('["E1","E2"]'), ["E1", "E2"])
+		self.assertEqual(eligibility.as_list("not json"), [])
+		self.assertEqual(eligibility.as_list(None), [])
 
 
 class TestRunPayrollEnforcesRulesServerSide(unittest.TestCase):
@@ -171,27 +172,36 @@ class TestRunPayrollEnforcesRulesServerSide(unittest.TestCase):
 	snapshot is recomputed on the server (a client cannot invent a matching one)."""
 
 	def fake_result(self, eligible, excluded):
-		snap = payroll._eligibility_snapshot("Acme", START, END, eligible, excluded)
+		snap = eligibility.snapshot_of("Acme", START, END, eligible, excluded)
 		return {"eligible": eligible, "excluded": excluded, "not_applicable": [], "snapshot": snap}
 
-	def run_it(self, result, get_doc_raises=False, **kwargs):
-		fake = mock.MagicMock()
-		fake.db.sql.return_value = []
-		if get_doc_raises:
-			fake.get_doc.side_effect = RuntimeError("reached payroll side effects")
-		with mock.patch.object(payroll, "frappe", fake), \
-			mock.patch.object(payroll, "_assert_hr_admin"), \
-			mock.patch.object(payroll, "_fetch_payroll_eligibility", return_value=result), \
-			mock.patch("erpnext.accounts.utils.get_fiscal_year", return_value=("2026", "2026-01-01", "2026-12-31")):
+	def run_it(self, result, **kwargs):
+		"""Everything around the rule check is replaced; `calculate` is the first step that touches data."""
+		def throw(message, *args, **kw):
+			raise frappe.ValidationError(message)
+
+		fake = mock.MagicMock(PermissionError=frappe.PermissionError, ValidationError=frappe.ValidationError)
+		fake.utils.strip_html.side_effect = str
+		fake.throw.side_effect = throw
+		result["pending"] = [e["name"] for e in result["eligible"]]
+		with mock.patch.object(payroll, "frappe", fake), mock.patch.object(drafts, "frappe", fake), \
+			mock.patch.object(payroll, "_assert_hr_admin"), mock.patch.object(payroll, "access"), mock.patch.object(drafts, "access"), \
+			mock.patch.object(payroll, "jobs", mock.MagicMock(needed=mock.MagicMock(return_value=False))), \
+			mock.patch.object(drafts, "payroll_lock", mock.MagicMock()), mock.patch.object(drafts, "service", mock.MagicMock()), \
+			mock.patch.object(drafts, "checked_period", return_value=(START, END)), \
+			mock.patch.object(drafts.reconcile, "period_state", return_value={"rows": [], "runs": [], "main_entry": None, "main_completed": False}), \
+			mock.patch.object(drafts.eligibility, "evaluate", return_value=result), \
+			mock.patch.object(drafts, "calculate", side_effect=RuntimeError("reached payroll")) as calculate:
+			drafts.payroll_lock.return_value.__exit__.return_value = False
+			drafts.service.return_value.__exit__.return_value = False
 			res = payroll.run_payroll_and_report("Acme", START, END, **kwargs)
-		return res, fake
+		return res, calculate
 
 	def test_rejects_without_snapshot(self):
-		res, fake = self.run_it(self.fake_result([self.el(1)], []))
+		res, calculate = self.run_it(self.fake_result([self.el(1)], []))
 		self.assertEqual(res.get("status"), "error", res)
-		self.assertIn("changed or was not confirmed", res["message"])
-		self.assertFalse(fake.get_doc.called)
-		self.assertFalse(fake.new_doc.called)
+		self.assertIn("changed, or were not confirmed", res["message"])
+		self.assertFalse(calculate.called)
 
 	def el(self, n):
 		return {"name": f"E{n}", "salary_structure": "Basic", "assignment": f"A{n}"}
@@ -199,27 +209,27 @@ class TestRunPayrollEnforcesRulesServerSide(unittest.TestCase):
 	def test_rejects_stale_snapshot_after_eligibility_changed(self):
 		old = self.fake_result([self.el(1)], [])
 		new = self.fake_result([self.el(1), self.el(2)], [])
-		res, fake = self.run_it(new, eligibility_snapshot=old["snapshot"])
+		res, calculate = self.run_it(new, eligibility_snapshot=old["snapshot"])
 		self.assertEqual(res.get("status"), "error", res)
-		self.assertFalse(fake.new_doc.called)
+		self.assertFalse(calculate.called)
 
 	def test_rejects_unacknowledged_exclusions(self):
 		r = self.fake_result([self.el(1)], [{"name": "E2"}])
-		res, fake = self.run_it(r, eligibility_snapshot=r["snapshot"])
+		res, calculate = self.run_it(r, eligibility_snapshot=r["snapshot"])
 		self.assertEqual(res.get("status"), "error", res)
 		self.assertIn("acknowledged", res["message"])
-		self.assertFalse(fake.get_doc.called)
+		self.assertFalse(calculate.called)
 
 	def test_rejects_when_nobody_is_eligible(self):
 		r = self.fake_result([], [{"name": "E1"}])
-		res, fake = self.run_it(r, eligibility_snapshot=r["snapshot"], acknowledged_excluded=["E1"])
+		res, calculate = self.run_it(r, eligibility_snapshot=r["snapshot"], acknowledged_excluded=["E1"])
 		self.assertEqual(res.get("status"), "error", res)
 		self.assertIn("No employees are eligible", res["message"])
 
 	def test_valid_request_passes_the_gate_and_reaches_payroll_logic(self):
 		r = self.fake_result([self.el(1)], [{"name": "E2"}])
-		res, fake = self.run_it(r, get_doc_raises=True, eligibility_snapshot=r["snapshot"], acknowledged_excluded=["E2"])
-		self.assertTrue(fake.get_doc.called, "a valid, acknowledged request must reach the payroll code")
+		res, calculate = self.run_it(r, eligibility_snapshot=r["snapshot"], acknowledged_excluded=["E2"])
+		self.assertTrue(calculate.called, "a valid, acknowledged request must reach the payroll code")
 		self.assertNotIn("eligibility", res.get("message", "").lower())
 
 
@@ -267,11 +277,11 @@ class TestBulkAssignValidation(unittest.TestCase):
 class TestBulkAssignEntryPointNeverWritesWithoutConfirmation(unittest.TestCase):
 	def call(self, **kwargs):
 		rows = [{"employee": "E1", "salary_structure": "Basic", "base": 30000, "from_date": "2026-11-01"}]
-		fake = mock.MagicMock()
+		fake = mock.MagicMock(PermissionError=frappe.PermissionError)
 		fake.db.sql.return_value = []
 		fake.get_all.side_effect = [["Basic"], [{"name": "E1"}]]
 		fake.db.sql.return_value = []
-		with mock.patch.object(payroll, "frappe", fake), mock.patch.object(payroll, "_assert_hr_admin"):
+		with mock.patch.object(payroll, "frappe", fake), mock.patch.object(payroll, "_assert_hr_admin"), mock.patch.object(payroll, "access"):
 			res = payroll.bulk_assign_salary_structure(json.dumps(rows), "Acme", **kwargs)
 		return res, fake.new_doc
 
@@ -293,15 +303,15 @@ class TestBulkAssignEntryPointNeverWritesWithoutConfirmation(unittest.TestCase):
 		new_doc.return_value.submit.assert_called_once()
 
 	def test_empty_selection_rejected(self):
-		with mock.patch.object(payroll, "frappe", mock.MagicMock()), mock.patch.object(payroll, "_assert_hr_admin"):
+		with mock.patch.object(payroll, "frappe", mock.MagicMock()), mock.patch.object(payroll, "_assert_hr_admin"), mock.patch.object(payroll, "access"):
 			res = payroll.bulk_assign_salary_structure("[]", "Acme")
 		self.assertEqual(res.get("status"), "error", res)
 
 	def test_batch_over_200_rows_is_refused_before_any_query(self):
 		rows = [{"employee": f"E{i}", "salary_structure": "Basic", "base": 1, "from_date": "2026-11-01"} for i in range(201)]
-		fake = mock.MagicMock()
+		fake = mock.MagicMock(PermissionError=frappe.PermissionError)
 		fake.db.sql.return_value = []
-		with mock.patch.object(payroll, "frappe", fake), mock.patch.object(payroll, "_assert_hr_admin"):
+		with mock.patch.object(payroll, "frappe", fake), mock.patch.object(payroll, "_assert_hr_admin"), mock.patch.object(payroll, "access"):
 			res = payroll.bulk_assign_salary_structure(json.dumps(rows), "Acme", dry_run=0, confirmed=1)
 		self.assertEqual(res.get("status"), "error")
 		self.assertIn("maximum 200", res["message"])
@@ -309,25 +319,25 @@ class TestBulkAssignEntryPointNeverWritesWithoutConfirmation(unittest.TestCase):
 
 	def test_exactly_200_rows_is_accepted_for_validation(self):
 		rows = [{"employee": f"E{i}", "salary_structure": "Basic", "base": 1, "from_date": "2026-11-01"} for i in range(200)]
-		fake = mock.MagicMock()
+		fake = mock.MagicMock(PermissionError=frappe.PermissionError)
 		fake.db.sql.return_value = []
 		fake.get_all.side_effect = [["Basic"], [{"name": f"E{i}"} for i in range(200)]]
 		fake.db.sql.return_value = []
-		with mock.patch.object(payroll, "frappe", fake), mock.patch.object(payroll, "_assert_hr_admin"):
+		with mock.patch.object(payroll, "frappe", fake), mock.patch.object(payroll, "_assert_hr_admin"), mock.patch.object(payroll, "access"):
 			res = payroll.bulk_assign_salary_structure(json.dumps(rows), "Acme")
 		self.assertTrue(res["data"]["valid"])
 		self.assertEqual(len(res["data"]["preview"]), 200)
 
 	def test_failure_midway_rolls_back_and_commits_nothing(self):
 		rows = [{"employee": f"E{i}", "salary_structure": "Basic", "base": 5, "from_date": "2026-11-01"} for i in (1, 2)]
-		fake = mock.MagicMock()
+		fake = mock.MagicMock(PermissionError=frappe.PermissionError)
 		fake.db.sql.return_value = []
 		fake.get_all.side_effect = [["Basic"], [{"name": "E1"}, {"name": "E2"}]]
 		fake.db.sql.return_value = []
 		docs = [mock.MagicMock(), mock.MagicMock()]
 		docs[1].submit.side_effect = RuntimeError("boom on second row")
 		fake.new_doc.side_effect = docs
-		with mock.patch.object(payroll, "frappe", fake), mock.patch.object(payroll, "_assert_hr_admin"):
+		with mock.patch.object(payroll, "frappe", fake), mock.patch.object(payroll, "_assert_hr_admin"), mock.patch.object(payroll, "access"):
 			res = payroll.bulk_assign_salary_structure(json.dumps(rows), "Acme", dry_run=0, confirmed=1)
 		self.assertEqual(res.get("status"), "error")
 		fake.db.rollback.assert_called_once()
@@ -352,7 +362,7 @@ class TestFeedbackConflictRule(unittest.TestCase):
 		interview = mock.MagicMock()
 		interview.name = "INT-1"
 		interview.interview_details = [mock.MagicMock(interviewer="hr@example.com")]
-		fake = mock.MagicMock()
+		fake = mock.MagicMock(PermissionError=frappe.PermissionError)
 		fake.db.sql.return_value = []
 		fake.get_doc.return_value = interview
 		fake.session.user = "hr@example.com"

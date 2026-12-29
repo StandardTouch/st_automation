@@ -6,7 +6,8 @@ import {
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Modal } from '../../components/common/Modal';
-import { formatCurrency, formatDate, callApi } from '../../api/client';
+import { formatDate, callApi } from '../../api/client';
+import { money } from './money';
 
 export function SalarySlipsView({ slips = [], isLoading, month, year, setMonth, setYear, onRefresh }) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -162,6 +163,7 @@ export function SalarySlipsView({ slips = [], isLoading, month, year, setMonth, 
                     <td className="py-3.5 px-4">
                       <div className="font-bold text-brand-black dark:text-slate-50 text-sm">{slip.employee_name}</div>
                       <div className="text-label text-brand-grey">{slip.employee}</div>
+                      {slip.docstatus === 0 && <Badge variant="warning">Draft, provisional</Badge>}
                     </td>
                     <td className="py-3.5 px-4 text-gray-700 dark:text-slate-200">
                       {slip.designation || 'Staff'}
@@ -170,13 +172,13 @@ export function SalarySlipsView({ slips = [], isLoading, month, year, setMonth, 
                       {formatDate(slip.start_date)} - {formatDate(slip.end_date)}
                     </td>
                     <td className="py-3.5 px-4 text-gray-700 dark:text-slate-200 font-semibold">
-                      {formatCurrency(slip.gross_pay)}
+                      {money(slip.gross_pay, slip)}
                     </td>
                     <td className="py-3.5 px-4 text-rose-600 font-semibold">
-                      {formatCurrency(slip.total_deduction)}
+                      {money(slip.total_deduction, slip)}
                     </td>
                     <td className="py-3.5 px-4 text-emerald-600 font-heading font-bold text-sm">
-                      {formatCurrency(slip.net_pay)}
+                      {money(slip.net_pay, slip)}
                     </td>
                     <td className="py-3.5 px-4 text-right">
                       <div className="flex items-center justify-end gap-2">
@@ -225,7 +227,7 @@ export function SalarySlipsView({ slips = [], isLoading, month, year, setMonth, 
 
             <div className="flex items-center justify-between pt-2">
               <div className="text-sm text-brand-grey">
-                Net Pay: <span className="text-emerald-600 font-bold text-sm">{formatCurrency(selectedSlipForPreview.net_pay)}</span>
+                Net Pay: <span className="text-emerald-600 font-bold text-sm">{money(selectedSlipForPreview.net_pay, selectedSlipForPreview)}</span>
               </div>
               <Button
                 variant="primary"

@@ -3,6 +3,7 @@ import frappe
 from frappe.utils import flt, cint
 from st_automation.api.utils import success_response, error_response
 from st_automation.api.payroll import _assert_hr_admin
+from st_automation.payroll import access
 
 
 # Fields on the ERPNext/HRMS `Salary Structure` doctype that the web form
@@ -23,6 +24,12 @@ DETAIL_FIELDS = [
 
 # Fields ERPNext lets you change after the structure is submitted.
 ALLOW_ON_SUBMIT = ["is_active", "is_default"]
+
+
+def _open(doctype, name):
+	doc = frappe.get_doc(doctype, name)
+	access.require_document("prepare", doc)
+	return doc
 
 
 def _serialize_structure(doc):
@@ -69,7 +76,7 @@ def get_form_metadata(company=None):
 		)
 		return success_response({
 			"components": components,
-			"companies": frappe.get_all("Company", pluck="name"),
+			"companies": access.allowed("Company", "Salary Structure") or frappe.get_all("Company", pluck="name"),
 			"currencies": frappe.get_all("Currency", filters={"enabled": 1}, pluck="name"),
 			"modes_of_payment": frappe.get_all("Mode of Payment", pluck="name"),
 			"letter_heads": frappe.get_all("Letter Head", pluck="name"),
@@ -85,10 +92,8 @@ def get_form_metadata(company=None):
 def list_salary_structures(company=None):
 	"""All Salary Structures (drafts, submitted, cancelled) with assignment counts."""
 	_assert_hr_admin()
+	filters = [["docstatus", "<", 2], *access.filters("Salary Structure", company)]
 	try:
-		filters = {"docstatus": ["<", 2]}
-		if company:
-			filters["company"] = company
 		rows = frappe.get_all(
 			"Salary Structure",
 			filters=filters,
@@ -109,9 +114,9 @@ def list_salary_structures(company=None):
 
 @frappe.whitelist()
 def get_salary_structure(name):
-	_assert_hr_admin()
+	doc = _open("Salary Structure", name)
 	try:
-		return success_response(_serialize_structure(frappe.get_doc("Salary Structure", name)))
+		return success_response(_serialize_structure(doc))
 	except Exception as e:
 		return error_response(f"Failed to load Salary Structure {name}", e)
 
@@ -124,9 +129,12 @@ def save_salary_structure(data, name=None, submit=0):
 	Submitted structures only accept the ERPNext `allow_on_submit` fields.
 	"""
 	_assert_hr_admin()
+	doc = _open("Salary Structure", name) if name else None
+	if isinstance(data, str):
+		data = json.loads(data)
+	if data.get("company"):
+		access.require_company(data["company"], "Salary Structure")
 	try:
-		if isinstance(data, str):
-			data = json.loads(data)
 		submit = cint(submit)
 
 		# BUG-15: reject rows that would be saved empty or negative.
@@ -137,8 +145,7 @@ def save_salary_structure(data, name=None, submit=0):
 			if r.get("amount") not in (None, "") and flt(r.get("amount")) < 0:
 				return error_response(f"Amount for {r['salary_component']} cannot be negative.")
 
-		if name:
-			doc = frappe.get_doc("Salary Structure", name)
+		if doc:
 			if doc.docstatus == 1:
 				# Row amounts are locked after submit; say so instead of reporting "updated".
 				for table in ("earnings", "deductions"):
@@ -188,9 +195,8 @@ def save_salary_structure(data, name=None, submit=0):
 @frappe.whitelist()
 def delete_salary_structure(name):
 	"""Delete a draft, or cancel then delete a submitted structure (ERPNext blocks it if assigned)."""
-	_assert_hr_admin()
+	doc = _open("Salary Structure", name)
 	try:
-		doc = frappe.get_doc("Salary Structure", name)
 		if doc.docstatus == 1:
 			doc.flags.ignore_permissions = True
 			doc.cancel()
@@ -206,12 +212,10 @@ def delete_salary_structure(name):
 def list_salary_structure_assignments(company=None, salary_structure=None, search=None):
 	"""Every submitted assignment (not just the 10 most recent shown on the dashboard)."""
 	_assert_hr_admin()
+	filters = [["docstatus", "=", 1], *access.filters("Salary Structure Assignment", company)]
 	try:
-		filters = {"docstatus": 1}
-		if company:
-			filters["company"] = company
 		if salary_structure:
-			filters["salary_structure"] = salary_structure
+			filters.append(["salary_structure", "=", salary_structure])
 		or_filters = None
 		if search:
 			like = f"%{search}%"
@@ -233,9 +237,8 @@ def list_salary_structure_assignments(company=None, salary_structure=None, searc
 @frappe.whitelist()
 def delete_salary_structure_assignment(name):
 	"""Cancel and delete an assignment (e.g. one made with the wrong base or date)."""
-	_assert_hr_admin()
+	doc = _open("Salary Structure Assignment", name)
 	try:
-		doc = frappe.get_doc("Salary Structure Assignment", name)
 		if doc.docstatus == 1:
 			doc.flags.ignore_permissions = True
 			doc.cancel()

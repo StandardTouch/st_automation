@@ -1,15 +1,46 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  PlayCircle, CheckCircle2, AlertCircle, Users, DollarSign, 
-  FileText, ArrowRight, ShieldCheck, RefreshCw, Check
-} from 'lucide-react';
-import { Modal } from '../../components/common/Modal';
+import React, { useState, useEffect, useRef } from 'react';
+import { PlayCircle, AlertCircle, FileText, RefreshCw, Check, Clock } from 'lucide-react';
 import { AssignSalaryStructureModal } from './AssignSalaryStructureModal';
+import { LoanDetailModal } from './LoanDetailModal';
+import { EmployeeSelection } from './EmployeeSelection';
+import { ExclusionDialog } from './ExclusionDialog';
+import { HistoryDialog, SlipPreviewDialog } from './PayrollDialogs';
+import { PayrollReview } from './PayrollReview';
+import { SubmissionHistoryDialog, SubmissionResult, SubmitDialog } from './PayrollSubmission';
+import { PendingEmployees } from './PendingEmployees';
+import { people } from './PayrollTable';
 import { Button } from '../../components/common/Button';
 import { Badge } from '../../components/common/Badge';
-import { formatCurrency, formatDate, callApi } from '../../api/client';
+import { confirmAction } from '../../components/common/ConfirmDialog';
 import { useToast } from '../../components/common/Toast';
+import { STATUS_VARIANT } from './money';
 import { payrollApi } from '../../api/payrollApi';
+
+const NO_ELIGIBILITY = { loading: false, error: '', eligible: [], excluded: [], notApplicable: [], pending: [], payroll: null, review: null, actions: {}, reasons: [], job: null, submissions: [], snapshot: '' };
+
+const isActive = (job) => job?.status === 'queued' || job?.status === 'running';
+
+// One reading of the period. Loading it and every change answer with the same data.
+const toEligibility = (data = {}) => ({
+  ...NO_ELIGIBILITY,
+  eligible: data.eligible || [],
+  excluded: data.excluded || [],
+  notApplicable: data.not_applicable || [],
+  pending: data.pending || [],
+  job: data.job || null,
+  payroll: data.payroll || null,
+  review: data.review || null,
+  actions: data.actions || {},
+  reasons: data.exclusion_reasons || [],
+  submissions: data.submissions || [],
+  snapshot: data.snapshot || '',
+});
+
+const slipCounts = (p) => [
+  `${p.draft_count || 0} draft`,
+  `${p.submitted_count || 0} submitted`,
+  p.held_count ? `${p.held_count} held` : '',
+].filter(Boolean).join(', ');
 
 export function RunPayrollWizard({
   company,
@@ -23,22 +54,25 @@ export function RunPayrollWizard({
   setMonth,
   setYear
 }) {
-  const { addToast } = useToast();
   // Eligibility comes from the backend (employees with a submitted salary
   // structure). The backend re-checks every rule when the run is requested.
-  const [eligibility, setEligibility] = useState({ loading: true, error: '', eligible: [], excluded: [], notApplicable: [], snapshot: '' });
+  const [eligibility, setEligibility] = useState({ ...NO_ELIGIBILITY, loading: true });
   const [changedNotice, setChangedNotice] = useState('');
   const [ackPartial, setAckPartial] = useState(false);
-  const [heldNames, setHeldNames] = useState([]); // slips kept in Draft after a partial submit
+  const [reloads, setReloads] = useState(0);
+  const starting = useRef(false); // a double click must not send a second request
   const [periodConfirmed, setPeriodConfirmed] = useState(false);
-  const [showIncluded, setShowIncluded] = useState(false);
-  const [isExecuting, setIsExecuting] = useState(false);
-  const [step, setStep] = useState(1); // 1: Ready to run, 2: Running, 3: Completed Report
-  const [result, setResult] = useState(null);
-  const [activeReportTab, setActiveReportTab] = useState('success');
+  const [job, setJob] = useState(null); // a long run continues in the background on the server
+  const [step, setStep] = useState(1); // 1: Ready to run, 2: Running, 3: Review, 4: Submitted
+  const [progress, setProgress] = useState(null);
+  const [dialog, setDialog] = useState(null); // { kind: 'exclude' | 'history' | 'slip' | 'loan' | 'submit' | 'submissions', ... }
+  const [busy, setBusy] = useState(false);
+  const [focus, setFocus] = useState(null); // the employee the review should show
+  const openNext = useRef(false); // go to the review once the period is loaded again
+  const [result, setResult] = useState(''); // the submission on the completion screen
+  const pendingList = useRef(null);
+  const { addToast } = useToast();
   const [isAssignStructureOpen, setIsAssignStructureOpen] = useState(false);
-  const [isSubmittingOfficial, setIsSubmittingOfficial] = useState(false);
-  const [isSubmitted, setIsSubmitted] = useState(false);
 
   const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
   const lastDay = new Date(year, month, 0).getDate();
@@ -47,23 +81,80 @@ export function RunPayrollWizard({
   useEffect(() => {
     if (!company) return undefined; // wait for the company so the first request is scoped
     let cancelled = false;
-    setEligibility({ loading: true, error: '', eligible: [], excluded: [], notApplicable: [], snapshot: '' });
+    setEligibility({ ...NO_ELIGIBILITY, loading: true });
+    setStep(1); // a review of another company or period must not stay on screen
+    setDialog(null);
+    setFocus(null);
+    setJob(null);
     setChangedNotice('');
     setAckPartial(false);
     setPeriodConfirmed(false);
+    const openReview = openNext.current;
+    openNext.current = false;
     payrollApi.getPayrollEligibility(company, startDate, endDate)
       .then((res) => {
-        if (!cancelled) setEligibility({ loading: false, error: '', eligible: res.data?.eligible || [], excluded: res.data?.excluded || [], notApplicable: res.data?.not_applicable || [], snapshot: res.data?.snapshot || '' });
+        if (cancelled) return;
+        const loaded = toEligibility(res.data);
+        setEligibility(loaded);
+        const last = loaded.job?.start_date === startDate ? loaded.job : null;
+        if (isActive(last)) { // started earlier, here or by someone else
+          setJob(last);
+          setStep(2);
+        } else if (openReview) {
+          const done = last?.kind === 'submit' && loaded.submissions.find((s) => s.name === last.submission && s.status === 'Completed');
+          setResult(done ? done.name : '');
+          setStep(done ? 4 : 3);
+        } else if (last?.status === 'failed' && loaded.pending.length > 0) {
+          setChangedNotice(`The last run failed and saved nothing: ${last.error}`);
+        }
       })
       .catch((err) => {
-        if (!cancelled) setEligibility({ loading: false, error: err.message || 'Could not load payroll eligibility', eligible: [], excluded: [], notApplicable: [], snapshot: '' });
+        if (!cancelled) setEligibility({ ...NO_ELIGIBILITY, error: err.message || 'Could not load payroll eligibility' });
       });
     return () => { cancelled = true; };
-  }, [company, startDate, endDate]);
+  }, [company, startDate, endDate, reloads]);
 
+  // Follow the background run. Leaving or refreshing the page does not stop it.
+  useEffect(() => {
+    if (step !== 2 || !job) return undefined;
+    let cancelled = false;
+    let misses = 0;
+    let timer;
+    const poll = async () => {
+      try {
+        const { data } = await payrollApi.getProgress(company);
+        if (cancelled) return;
+        misses = 0;
+        if (data?.job?.id === job.id && isActive(data.job)) {
+          setProgress(data.job);
+        } else {
+          // A failed submission is explained on the review, a failed preparation on step 1.
+          openNext.current = data?.job?.id === job.id && (data.job.status === 'done' || (data.job.kind === 'submit' && data.job.status === 'failed'));
+          if (openNext.current) onRefresh?.();
+          setReloads((n) => n + 1); // after a failure step 1 shows the reason
+          return;
+        }
+      } catch (err) {
+        if (cancelled) return;
+        misses += 1;
+        if (misses >= 5) { setReloads((n) => n + 1); return; }
+      }
+      timer = setTimeout(poll, 2000);
+    };
+    setProgress(job);
+    timer = setTimeout(poll, 1000);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [step, job, company]);
+
+  const otherJob = isActive(eligibility.job) && eligibility.job.start_date !== startDate ? eligibility.job : null;
   const noneAssigned = !eligibility.loading && !eligibility.error && eligibility.eligible.length === 0;
   const partial = !eligibility.loading && eligibility.eligible.length > 0 && eligibility.excluded.length > 0;
-  const canStart = !eligibility.loading && !eligibility.error && eligibility.eligible.length > 0 &&
+  const existing = eligibility.payroll?.total_processed > 0 ? eligibility.payroll : null;
+  const { payroll, review, actions } = eligibility;
+  const mainCompleted = !!payroll?.main_completed; // from here on only a supplementary payroll is possible
+  const toPrepare = mainCompleted ? 0 : eligibility.pending.length;
+  const allExcluded = !mainCompleted && toPrepare === 0 && review?.counts.excluded > 0 && !existing;
+  const canStart = !!actions.prepare && toPrepare > 0 && !eligibility.loading && !eligibility.error && eligibility.pending.length > 0 && !otherJob &&
     periodConfirmed && (eligibility.excluded.length === 0 || ackPartial);
 
   const monthNames = [
@@ -71,17 +162,29 @@ export function RunPayrollWizard({
     'July', 'August', 'September', 'October', 'November', 'December'
   ];
 
-  const handleStartPayroll = async () => {
+  const handleStartPayroll = async (employees) => {
+    if (starting.current) return;
+    starting.current = true;
+    try {
+      await startPayroll(employees);
+    } finally {
+      starting.current = false;
+    }
+  };
+
+  const startPayroll = async (employees) => {
     // Re-check just before running: if anyone's eligibility changed since the
     // lists were shown, the earlier confirmation and acknowledgement no longer
     // apply (the backend rejects a stale snapshot too).
     try {
       const fresh = await payrollApi.getPayrollEligibility(company, startDate, endDate);
       if ((fresh.data?.snapshot || '') !== eligibility.snapshot) {
-        setEligibility({ loading: false, error: '', eligible: fresh.data?.eligible || [], excluded: fresh.data?.excluded || [], notApplicable: fresh.data?.not_applicable || [], snapshot: fresh.data?.snapshot || '' });
+        setEligibility(toEligibility(fresh.data));
         setAckPartial(false);
         setPeriodConfirmed(false);
-        setChangedNotice('Employee eligibility changed since you opened this page. Review the updated lists and confirm again.');
+        const notice = 'Employees or salary slips changed since you opened this page. Review the updated lists and confirm again.';
+        if (step === 3) addToast(notice, 'warning');
+        else setChangedNotice(notice);
         return;
       }
     } catch (err) {
@@ -89,40 +192,129 @@ export function RunPayrollWizard({
       return;
     }
     setChangedNotice('');
-    setIsExecuting(true);
     setStep(2);
     try {
       const response = await onExecutePayroll(company, startDate, endDate, {
         eligibilitySnapshot: eligibility.snapshot,
         acknowledgedExcluded: eligibility.excluded.map((e) => e.name),
+        ...(employees ? { employees } : {}),
       });
-      setResult(response);
-      setStep(3);
-      setIsSubmitted(false);
-      setHeldNames([]);
+      if (response?.job) setJob(response.job);
+      else { openNext.current = true; setReloads((n) => n + 1); }
     } catch (err) {
-      setStep(1);
-    } finally {
-      setIsExecuting(false);
+      setReloads((n) => n + 1); // back to step 1 with what the server has now
     }
   };
 
-  const handleSubmitOfficial = async () => {
-    if (!result?.payroll_entry) return;
-    setIsSubmittingOfficial(true);
+  // The page stays where it is, but shows what the server has now.
+  const refresh = async () => {
     try {
-      const res = await callApi('st_automation.api.payroll.submit_payroll', {
-        payroll_entry_id: result.payroll_entry
-      });
-      const held = res.data?.held || [];
-      addToast(res.message || 'Payroll submitted officially!', held.length ? 'warning' : 'success');
-      setHeldNames(held.map((h) => h.salary_slip));
-      setIsSubmitted(true);
+      const fresh = toEligibility((await payrollApi.getPayrollEligibility(company, startDate, endDate)).data);
+      if (fresh.snapshot !== eligibility.snapshot) { setAckPartial(false); setPeriodConfirmed(false); }
+      setEligibility(fresh);
+    } catch { /* the error of the refused change is already on screen */ }
+  };
+
+  // Every change answers with the complete period, so no figure is ever calculated here.
+  const change = async (request) => {
+    setBusy(true);
+    try {
+      const res = await request();
+      const loaded = toEligibility(res.data);
+      setEligibility(loaded);
+      onRefresh?.();
+      return { loaded, message: res.message };
     } catch (err) {
-      addToast(err.message || 'Failed to submit payroll', 'error');
+      await refresh();
+      throw err;
     } finally {
-      setIsSubmittingOfficial(false);
+      setBusy(false);
     }
+  };
+
+  const correct = async (row, request) => {
+    try {
+      const { loaded, message } = await change(request);
+      const now = loaded.review?.rows.find((r) => r.employee === row.employee);
+      if (now?.salary_slip) setFocus({ employee: now.employee, category: now.category });
+      if (now?.category === 'held') addToast(`${message} Net pay is still negative, so it stays held.`, 'warning');
+      else addToast(message, 'success');
+    } catch (err) {
+      addToast(err.message || 'Nothing was changed.', 'error');
+    }
+  };
+
+  // One after the other: every answer carries the snapshot for the next request.
+  const recalculateAll = async (employees) => {
+    try {
+      let { snapshot } = eligibility;
+      for (const employee of employees) {
+        const { loaded } = await change(() => payrollApi.recalculateEmployee(company, startDate, endDate, employee, snapshot));
+        snapshot = loaded.snapshot;
+      }
+      addToast(`${people(employees.length)} recalculated. Review the new amounts.`, 'success');
+    } catch (err) {
+      addToast(err.message || 'The drafts could not be recalculated.', 'error');
+      throw err;
+    }
+  };
+
+  const submit = async (run, snapshot) => {
+    let answer;
+    try {
+      answer = (await payrollApi.submitPayroll(run.payroll_entry, snapshot, true)).data;
+    } catch (err) {
+      await refresh();
+      throw err;
+    }
+    setDialog(null);
+    if (answer.job) { setJob(answer.job); setStep(2); return; }
+    await refresh();
+    onRefresh?.();
+    setResult(answer.submission);
+    setStep(4);
+  };
+
+  const periodLabel = `${monthNames[month]} ${year}`;
+  const supplementaryRuns = new Set((payroll?.runs || []).filter((r) => r.run_type === 'Supplementary').map((r) => r.name));
+  const submitting = job?.kind === 'submit';
+  const submitted = eligibility.submissions.find((s) => s.name === result);
+  const locked = busy || isActive(eligibility.job);
+  const page = {
+    company, startDate, endDate, periodLabel, payroll, snapshot: eligibility.snapshot, can: actions, busy, locked, submissions: eligibility.submissions,
+    submit: (run) => setDialog({ kind: 'submit', run }),
+    viewSubmissions: () => setDialog({ kind: 'submissions' }),
+    recalculateAll: (employees) => recalculateAll(employees).catch(() => {}),
+    // The server decides again. These only leave out buttons that could not work.
+    canExclude: (r) => !!actions.exclude && !locked && ['ready', 'held', 'failed', 'not_prepared'].includes(r.category),
+    canReinclude: (r) => !!actions.exclude && !locked && r.category === 'excluded' && !payroll?.submitted_count,
+    canRecalculate: (r) => !!actions.prepare && !locked && ['ready', 'held', 'failed'].includes(r.category) &&
+      !(r.category === 'failed' && mainCompleted) &&
+      (!(r.category === 'failed' || supplementaryRuns.has(r.payroll_entry)) || !!actions.prepare_supplementary),
+    exclude: (rows) => setDialog({ kind: 'exclude', rows, snapshot: eligibility.snapshot }),
+    viewHistory: (row) => setDialog({ kind: 'history', row }),
+    viewSlip: (row) => setDialog({ kind: 'slip', row }),
+    viewLoan: (loan) => setDialog({ kind: 'loan', loan }),
+    recalculate: (row) => correct(row, () => payrollApi.recalculateEmployee(company, startDate, endDate, row.employee, eligibility.snapshot)),
+    reinclude: async (row) => {
+      const ok = await confirmAction({
+        title: `Re-include ${row.employee_name}`,
+        message: payroll?.total_processed || row.salary_slip
+          ? 'The employee is checked again and gets a new draft salary slip, calculated from the current records. The cancelled salary slip stays as a record. If net pay is still negative, the new draft is held.'
+          : 'The employee is part of this payroll again and gets a draft salary slip together with the others.',
+        confirmLabel: 'Re-include',
+      });
+      if (ok) await correct(row, () => payrollApi.reincludeEmployee(company, startDate, endDate, row.employee, eligibility.snapshot));
+    },
+  };
+
+  const cancelJob = async () => {
+    try {
+      addToast((await payrollApi.cancelJob(company)).message, 'success');
+    } catch (err) {
+      addToast(err.message, 'error');
+    }
+    setReloads((n) => n + 1);
   };
 
   return (
@@ -131,21 +323,17 @@ export function RunPayrollWizard({
         <div>
           <h2 className="text-2xl sm:text-3xl font-heading font-bold text-brand-black dark:text-slate-50 tracking-tight">Run Monthly Payroll</h2>
           <p className="text-sm text-brand-grey">
-            Execute automated salary slip generation and bonus disbursements.
+            {actions.prepare === false ? 'Review of the monthly payroll. Read only.' : 'Prepare draft salary slips, review them, then submit the payroll officially.'}
           </p>
         </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => setIsAssignStructureOpen(true)}
-        >
-          Assign Structure
-        </Button>
+        {actions.prepare !== false && (
+          <Button variant="secondary" size="sm" onClick={() => setIsAssignStructureOpen(true)}>Assign Structure</Button>
+        )}
       </div>
 
       {/* Step 1: Pre-run Verification */}
       {step === 1 && (
-        <div className="glass-panel rounded-3xl p-6 sm:p-8 border space-y-6 max-w-3xl mx-auto">
+        <div className="glass-panel rounded-3xl p-6 sm:p-8 border space-y-6 max-w-5xl mx-auto">
           <div className="flex items-center gap-3 border-b border-gray-200 dark:border-slate-700 pb-4">
             <div className="p-3 rounded-2xl bg-gray-100 text-brand-red border border-gray-200 dark:bg-slate-800 dark:border-slate-700">
               <PlayCircle className="h-6 w-6" />
@@ -172,12 +360,12 @@ export function RunPayrollWizard({
 
           <div className="space-y-3">
             <h4 className="text-sm font-bold text-brand-grey">
-              What will happen in 1 click:
+              What will happen:
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
               <div className="p-3 rounded-xl bg-gray-50 dark:bg-slate-900/60 border border-gray-200 dark:border-slate-700 flex items-start gap-2.5">
                 <Check className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
-                <span className="text-gray-700 dark:text-slate-200">Fetches all active employees in {company || 'company'}</span>
+                <span className="text-gray-700 dark:text-slate-200">Finds everyone payable in {company || 'company'} for this period</span>
               </div>
               <div className="p-3 rounded-xl bg-gray-50 dark:bg-slate-900/60 border border-gray-200 dark:border-slate-700 flex items-start gap-2.5">
                 <Check className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -185,10 +373,22 @@ export function RunPayrollWizard({
               </div>
               <div className="p-3 rounded-xl bg-gray-50 dark:bg-slate-900/60 border border-gray-200 dark:border-slate-700 flex items-start gap-2.5">
                 <Check className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
-                <span className="text-gray-700 dark:text-slate-200">Generates and submits official Salary Slips</span>
+                <span className="text-gray-700 dark:text-slate-200">Prepares draft salary slips for review. Nothing is submitted.</span>
               </div>
             </div>
           </div>
+
+          {existing && (
+            <div data-testid="existing-payroll" className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-900/60 p-4 text-sm">
+              <div className="space-y-1">
+                <Badge variant={STATUS_VARIANT[existing.status]}>{existing.status_label}</Badge>
+                <p className="text-gray-700 dark:text-slate-200">
+                  This period already has {existing.total_processed} salary slip{existing.total_processed === 1 ? '' : 's'}: {slipCounts(existing)}.
+                </p>
+              </div>
+              <Button variant="secondary" icon={FileText} onClick={() => setStep(3)}>Review Salary Slips</Button>
+            </div>
+          )}
 
           <div data-testid="run-payroll-eligibility" className="space-y-3 text-sm">
             <h4 className="text-sm font-bold text-brand-grey">Who is included</h4>
@@ -201,38 +401,30 @@ export function RunPayrollWizard({
             )}
             {!eligibility.loading && !eligibility.error && (
               <>
-                {eligibility.eligible.length > 0 && (
-                <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-emerald-900">
-                  <button type="button" onClick={() => setShowIncluded((v) => !v)} aria-expanded={showIncluded} className="font-bold underline-offset-2 hover:underline py-2 -my-2">
-                    Included: {eligibility.eligible.length} employee{eligibility.eligible.length === 1 ? '' : 's'}
-                  </button>
-                  {showIncluded && (
-                    <ul className="mt-2 max-h-40 overflow-y-auto list-disc pl-5">
-                      {eligibility.eligible.map((e) => <li key={e.name}>{e.employee_name} ({e.name})</li>)}
-                    </ul>
-                  )}
-                </div>
+                {review && <EmployeeSelection review={review} page={page} />}
+                {allExcluded && (
+                  <p data-testid="all-excluded" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900">Every payable employee is excluded, so there is no payroll to prepare. Re-include an employee to continue.</p>
                 )}
                 {eligibility.excluded.length > 0 && (
                   <div role="alert" data-testid="run-payroll-readiness-warning" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900 space-y-2">
                     <p className="font-bold flex items-center gap-2">
                       <AlertCircle className="h-4 w-4 shrink-0" />
                       {noneAssigned
-                        ? `Payroll can't run yet: none of the ${eligibility.excluded.length} active employees has a salary structure.`
-                        : `Excluded: ${eligibility.excluded.length} employee${eligibility.excluded.length === 1 ? '' : 's'} without a salary structure will not get a salary slip.`}
+                        ? `Payroll can't run yet: none of the ${eligibility.excluded.length} employees has a usable salary structure.`
+                        : `Missing structure: ${eligibility.excluded.length} employee${eligibility.excluded.length === 1 ? '' : 's'} without a usable salary structure will not get a salary slip.`}
                     </p>
                     <ul className="max-h-40 overflow-y-auto list-disc pl-5">
                       {eligibility.excluded.map((e) => <li key={e.name}>{e.employee_name} ({e.name}){e.reason ? ` — ${e.reason}` : ''}</li>)}
                     </ul>
-                    {onOpenSalaryStructures && (
+                    {onOpenSalaryStructures && actions.prepare !== false && (
                       <button type="button" onClick={onOpenSalaryStructures} className="underline font-semibold">
                         Open Salary Structures to fix this
                       </button>
                     )}
-                    {partial && (
+                    {partial && toPrepare > 0 && actions.prepare && (
                       <label className="flex items-start gap-2 pt-1 cursor-pointer">
                         <input type="checkbox" data-testid="ack-excluded" checked={ackPartial} onChange={(e) => setAckPartial(e.target.checked)} className="mt-1" />
-                        <span>I acknowledge that these {eligibility.excluded.length} employees are excluded from this run.</span>
+                        <span>I acknowledge that {people(eligibility.excluded.length).toLowerCase()} without a usable salary structure will not be paid in this run.</span>
                       </label>
                     )}
                   </div>
@@ -242,7 +434,10 @@ export function RunPayrollWizard({
                     Not payable this period ({eligibility.notApplicable.length}): {eligibility.notApplicable.map((e) => `${e.employee_name} (${e.reason})`).join('; ')}
                   </p>
                 )}
-                {!noneAssigned && (
+                {otherJob && (
+                  <p data-testid="other-job" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900">Payroll for {otherJob.start_date} to {otherJob.end_date} is being prepared for this company. Wait for it to finish.</p>
+                )}
+                {toPrepare > 0 && actions.prepare && !otherJob && (
                   <label className="flex items-start gap-2 cursor-pointer rounded-xl border border-gray-200 dark:border-slate-700 p-3">
                     <input type="checkbox" data-testid="confirm-period" checked={periodConfirmed} onChange={(e) => setPeriodConfirmed(e.target.checked)} className="mt-1" />
                     <span>I confirm the payroll period is <strong>{monthNames[month]} {year}</strong> ({startDate} to {endDate}).</span>
@@ -252,226 +447,85 @@ export function RunPayrollWizard({
             )}
           </div>
 
-          <div className="pt-4 border-t border-gray-200 dark:border-slate-700 flex items-center justify-end">
-            <Button
-              size="lg"
-              variant="primary"
-              icon={PlayCircle}
-              onClick={handleStartPayroll}
-              disabled={!canStart}
-            >
-              Start Payroll Processing
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {/* Step 2: Processing Live Loader */}
-      {step === 2 && (
-        <div className="glass-panel rounded-3xl p-12 border text-center space-y-6 max-w-2xl mx-auto">
-          <div className="relative w-16 h-16 mx-auto">
-            <div className="absolute inset-0 rounded-full border-4 border-brand-red/20 animate-ping" />
-            <div className="relative w-16 h-16 rounded-full border-4 border-brand-red border-t-transparent animate-spin flex items-center justify-center">
-              <RefreshCw className="h-6 w-6 text-brand-red animate-spin" />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <h3 className="text-xl font-bold text-brand-black dark:text-slate-50">Executing Payroll for {monthNames[month]} {year}...</h3>
-            <p className="text-sm text-brand-grey">
-              Generating salary slips, calculating earnings & deductions, and submitting records...
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Step 3: Complete Report */}
-      {step === 3 && result && (
-        <div className="space-y-6">
-          {/* Summary Banner */}
-          <div className="glass-panel rounded-3xl p-6 sm:p-8 border border-emerald-200 bg-emerald-50 space-y-6">
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="p-3 rounded-2xl bg-emerald-100 text-emerald-600 border border-emerald-200">
-                  <CheckCircle2 className="h-6 w-6" />
-                </div>
-                <div>
-                  <h3 className="text-xl font-heading font-bold text-brand-black dark:text-slate-50">Draft Payroll Generated!</h3>
-                  <p className="text-sm text-emerald-600">
-                    {result.total_processed} Salary Slips drafted for {monthNames[month]} {year}. Please review before submitting.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="secondary"
-                  icon={FileText}
-                  onClick={onViewSalarySlips}
-                >
-                  View Drafts
-                </Button>
-                {!isSubmitted ? (
-                  result.successful?.some((r) => !r.issue && r.net_pay > 0) ? (
-                    <Button
-                      variant="primary"
-                      icon={CheckCircle2}
-                      isLoading={isSubmittingOfficial}
-                      onClick={handleSubmitOfficial}
-                    >
-                      Submit Official Payroll
-                    </Button>
-                  ) : (
-                    <div className="flex items-center gap-2">
-                      <button
-                        disabled
-                        className="flex items-center gap-2 px-4 py-2 rounded-xl bg-gray-200 text-gray-400 dark:text-slate-500 text-sm font-bold cursor-not-allowed"
-                        title="Nothing to submit — no salary slip has a positive net pay. Assign salary structures or fix the held slips first."
-                      >
-                        <CheckCircle2 className="h-4 w-4" />
-                        Submit Official Payroll
-                      </button>
-                    </div>
-                  )
-                ) : (
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-700 text-sm font-bold whitespace-nowrap">
-                      <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      {heldNames.length ? `Submitted — ${heldNames.length} held` : 'Submitted Officially'}
-                    </span>
-                    <Button
-                      variant="secondary"
-                      icon={FileText}
-                      onClick={onViewSalarySlips}
-                    >
-                      View Salary Slips
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Metric Breakdown Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
-              <div className="p-4 rounded-2xl bg-gray-50 dark:bg-slate-900/70 border border-gray-200 dark:border-slate-700">
-                <span className="text-sm font-bold text-brand-grey block ">Total Gross Payout</span>
-                <span className="text-xl font-heading font-bold text-brand-black dark:text-slate-50 mt-1 block">
-                  {formatCurrency(result.total_gross)}
-                </span>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-gray-50 dark:bg-slate-900/70 border border-gray-200 dark:border-slate-700">
-                <span className="text-sm font-bold text-brand-grey block ">Total deductions</span>
-                <span className="text-xl font-heading font-bold text-rose-600 mt-1 block">
-                  {formatCurrency(result.total_deductions)}
-                </span>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-gray-50 dark:bg-slate-900/70 border border-gray-200 dark:border-slate-700">
-                <span className="text-sm font-bold text-brand-grey block ">Net Payout Amount{result.held_count > 0 ? ` (excl. ${result.held_count} held)` : ''}</span>
-                <span className="text-xl font-heading font-bold text-emerald-600 mt-1 block">
-                  {formatCurrency(result.total_net_payout)}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Zero Payout Warning Banner */}
-          {result.total_net_payout === 0 && (
-            <div className="flex items-start gap-3 p-4 bg-amber-50 border border-amber-300 rounded-2xl">
-              <span className="text-2xl">⚠️</span>
-              <div>
-                <p className="text-sm font-bold text-amber-800">All salary slips are ₹0.00 — Submission is blocked</p>
-                <p className="text-sm text-amber-700 mt-0.5">
-                  Your employees do not have a <strong>Salary Structure</strong> assigned, so there is nothing to pay.
-                  Click <strong>"Assign Structure"</strong> at the top right, assign a structure, then re-run payroll.
-                </p>
-              </div>
+          {actions.prepare !== false && !mainCompleted && (
+            <div className="pt-4 border-t border-gray-200 dark:border-slate-700 flex items-center justify-end">
+              <Button size="lg" variant="primary" icon={PlayCircle} onClick={() => handleStartPayroll()} disabled={!canStart}>
+                {toPrepare > 0 ? `Generate Drafts for ${people(toPrepare)}` : 'Generate Drafts'}
+              </Button>
             </div>
           )}
-
-          {/* Detailed Employee Table */}
-          <div className="glass-panel rounded-2xl border p-5 space-y-4">
-            <div className="flex items-center justify-between border-b border-gray-200 dark:border-slate-700 pb-3">
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setActiveReportTab('success')}
-                  className={`px-3 py-1.5 rounded-xl text-sm font-bold transition-all ${
-                    activeReportTab === 'success' ? 'bg-accent text-white' : 'text-brand-grey hover:text-brand-black dark:text-slate-50'
-                  }`}
-                >
-                  Succeeded ({result.successful?.length || 0})
-                </button>
-                {result.failed?.length > 0 && (
-                  <button
-                    onClick={() => setActiveReportTab('failed')}
-                    className={`px-3 py-1.5 rounded-xl text-sm font-bold transition-all ${
-                      activeReportTab === 'failed' ? 'bg-rose-600 text-white' : 'text-rose-600 hover:text-brand-black dark:text-slate-50'
-                    }`}
-                  >
-                    Action Needed ({result.failed.length})
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* List Table */}
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-gray-200 dark:border-slate-700 text-brand-grey font-bold">
-                    <th className="pb-3">Employee</th>
-                    <th className="pb-3">Gross Pay</th>
-                    <th className="pb-3">Deductions</th>
-                    <th className="pb-3">Net Payout</th>
-                    <th className="pb-3 text-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-200 font-medium">
-                  {activeReportTab === 'success' ? (
-                    result.successful?.map((row) => (
-                      <tr key={row.salary_slip} className="hover:bg-gray-50 dark:hover:bg-slate-700/50 dark:bg-slate-900">
-                        <td className="py-3 text-brand-black dark:text-slate-50 font-bold">
-                          {row.employee_name} ({row.employee})
-                          {row.issue && <span className="block text-xs font-medium text-rose-600">{row.issue}. Stays in Draft until fixed.</span>}
-                        </td>
-                        <td className="py-3 text-gray-700 dark:text-slate-200">{formatCurrency(row.gross_pay)}</td>
-                        <td className="py-3 text-rose-600">{formatCurrency(row.total_deduction)}</td>
-                        <td className="py-3 text-emerald-600 font-bold">{formatCurrency(row.net_pay)}</td>
-                        <td className="py-3 text-right">
-                          {row.issue ? (
-                            <Badge variant="danger">Held</Badge>
-                          ) : (
-                            <Badge variant={isSubmitted ? "success" : "warning"}>
-                              {isSubmitted ? "Submitted" : "Draft"}
-                            </Badge>
-                          )}
-                        </td>
-                      </tr>
-                    ))
-                  ) : (
-                    result.failed?.map((row, idx) => (
-                      <tr key={idx} className="hover:bg-gray-50 dark:hover:bg-slate-700/50 dark:bg-slate-900">
-                        <td className="py-3 text-brand-black dark:text-slate-50 font-bold">{row.employee_name || row.employee}</td>
-                        <td colSpan={3} className="py-3 text-rose-600">{row.error}</td>
-                        <td className="py-3 text-right">
-                          <Badge variant="danger">Error</Badge>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
         </div>
       )}
+
+      {/* Step 2: Processing */}
+      {step === 2 && (
+        <div className="glass-panel rounded-3xl p-8 sm:p-12 border text-center space-y-6 max-w-2xl mx-auto">
+          <div className="w-16 h-16 mx-auto rounded-full border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-900/60 flex items-center justify-center text-brand-red">
+            {progress?.no_worker ? <Clock className="h-7 w-7" /> : <RefreshCw className="h-7 w-7 animate-spin motion-reduce:animate-none" />}
+          </div>
+          <div className="space-y-2">
+            <h3 className="text-xl font-bold text-brand-black dark:text-slate-50">{progress?.no_worker ? `Payroll for ${periodLabel} is waiting` : `${submitting ? 'Submitting' : 'Preparing'} payroll for ${periodLabel}`}</h3>
+            <p className="text-sm text-brand-grey">{submitting
+              ? 'Salary slips, loan repayments and accounting entries are saved together at the end. If anything fails, nothing is saved.'
+              : 'Earnings, deductions and loan instalments are calculated, then all draft salary slips are saved together.'}</p>
+          </div>
+          {job && progress && (
+            <div data-testid="payroll-progress" role="status" className="space-y-3 text-sm text-gray-700 dark:text-slate-200">
+              {progress.total > 0 && (
+                <div className="flex items-center gap-3">
+                  <div role="progressbar" aria-label="Employees calculated" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done || 0} className="h-3 flex-1 overflow-hidden rounded-full bg-gray-200 dark:bg-slate-700">
+                    <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${(100 * (progress.done || 0)) / progress.total}%` }} />
+                  </div>
+                  <span className="font-bold tabular-nums">{Math.floor((100 * (progress.done || 0)) / progress.total)}%</span>
+                </div>
+              )}
+              <p>{progress.stage}{progress.total ? `: ${progress.done} of ${progress.total} employees` : ''}</p>
+              <p className="text-brand-grey">This runs in the background. You can leave this page and come back.</p>
+              {progress.status === 'queued' && (submitting ? actions.submit : actions.prepare) && <Button variant="secondary" size="sm" onClick={cancelJob}>Cancel Waiting Run</Button>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Step 3: Review */}
+      {step === 3 && review && payroll && (
+        <PayrollReview review={review} page={page} focus={focus} onBack={() => setReloads((n) => n + 1)} onViewSalarySlips={onViewSalarySlips} />
+      )}
+
+      {step === 4 && submitted && review && (
+        <SubmissionResult submission={submitted} page={page} pending={review.pending.filter((r) => r.can_select).length} onNotify={addToast}
+          onViewSlips={() => { setFocus({ category: 'submitted' }); setStep(3); }} onViewExcluded={() => { setFocus({ category: 'excluded' }); setStep(3); }}
+          onPending={() => { setStep(3); setTimeout(() => pendingList.current?.scrollIntoView?.({ block: 'start' }), 0); }} onHistory={page.viewSubmissions} onOverview={() => setReloads((n) => n + 1)} />
+      )}
+
+      <div ref={pendingList}>
+      {!eligibility.loading && review && (step === 3 || (step === 1 && mainCompleted)) && (
+        <PendingEmployees rows={review.pending} page={page} onGenerate={(employees) => handleStartPayroll(employees)} />
+      )}
+      </div>
+
+      {dialog?.kind === 'exclude' && (
+        <ExclusionDialog rows={dialog.rows} company={company} periodLabel={periodLabel} payroll={payroll} reasons={eligibility.reasons} onClose={() => setDialog(null)}
+          onConfirm={async (reason, remarks) => {
+            const { message } = await change(() => payrollApi.excludeEmployees(company, startDate, endDate, dialog.rows.map((r) => r.employee), reason, remarks, dialog.snapshot));
+            setDialog(null);
+            addToast(message, 'success');
+          }} />
+      )}
+      {dialog?.kind === 'history' && <HistoryDialog row={dialog.row} company={company} startDate={startDate} endDate={endDate} payroll={payroll} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'slip' && <SlipPreviewDialog slip={dialog.row} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'submissions' && <SubmissionHistoryDialog submissions={eligibility.submissions} payroll={payroll} onOpen={(name) => { setDialog(null); setResult(name); setStep(4); }} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'submit' && (
+        <SubmitDialog run={dialog.run} periodLabel={periodLabel} onSubmit={(snapshot) => submit(dialog.run, snapshot)} onRecalculate={recalculateAll} onClose={() => setDialog(null)}
+          onReview={(employee) => { setDialog(null); setFocus({ employee, category: 'ready' }); }} />
+      )}
+      {dialog?.kind === 'loan' && <LoanDetailModal loanId={dialog.loan} onClose={() => setDialog(null)} />}
 
       <AssignSalaryStructureModal
         isOpen={isAssignStructureOpen}
         onClose={() => setIsAssignStructureOpen(false)}
         company={company}
-        onSuccess={onRefresh}
+        onSuccess={() => { onRefresh?.(); setReloads((n) => n + 1); }}
       />
     </div>
   );

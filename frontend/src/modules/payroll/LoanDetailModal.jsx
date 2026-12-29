@@ -7,7 +7,7 @@ import { formatCurrency, formatDate, callApi } from '../../api/client';
 import { payrollApi } from '../../api/payrollApi';
 import { CreditCard, Calendar, User, FileText, CheckCircle2, DollarSign } from 'lucide-react';
 
-export function LoanDetailModal({ loanId, onClose, onRefresh }) {
+export function LoanDetailModal({ loanId, canDisburse = false, onClose, onRefresh }) {
   const [loan, setLoan] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isDisbursing, setIsDisbursing] = useState(false);
@@ -72,13 +72,13 @@ export function LoanDetailModal({ loanId, onClose, onRefresh }) {
       ) : loan ? (
         <div className="space-y-8 pt-2">
           {/* Header Stats */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
             <div className="bg-gray-50 dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl p-4 flex flex-col justify-between">
               <div>
                 <p className="text-xs font-bold text-brand-grey mb-1">Status</p>
                 <Badge variant={STATUS_VARIANT[loan.status] || 'default'}>{loan.status}</Badge>
               </div>
-              {loan.status === 'Sanctioned' && (
+              {canDisburse && loan.status === 'Sanctioned' && (
                 <div className="mt-3">
                   <Button 
                     variant="primary" 
@@ -104,6 +104,10 @@ export function LoanDetailModal({ loanId, onClose, onRefresh }) {
             <div className="bg-gray-50 dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl p-4">
               <p className="text-xs font-bold text-brand-grey mb-1">Total Paid</p>
               <p className="font-bold text-emerald-600">{formatCurrency(loan.total_amount_paid || 0)}</p>
+            </div>
+            <div className="bg-gray-50 dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl p-4">
+              <p className="text-xs font-bold text-brand-grey mb-1">Outstanding Principal</p>
+              <p className="font-bold text-brand-black dark:text-slate-50">{formatCurrency(loan.outstanding_principal || 0)}</p>
             </div>
           </div>
 
@@ -172,7 +176,7 @@ export function LoanDetailModal({ loanId, onClose, onRefresh }) {
                           <td className="px-4 py-2.5 text-brand-grey">{formatCurrency(row.total_payment)}</td>
                           <td className="px-4 py-2.5 text-right">
                             {row.is_paid ? (
-                              <CheckCircle2 className="h-4 w-4 text-emerald-500 inline" />
+                              <span className="text-xs font-semibold text-emerald-600"><CheckCircle2 className="h-4 w-4 inline" aria-hidden="true" /> Paid</span>
                             ) : (
                               <span className="text-xs text-brand-grey">Pending</span>
                             )}

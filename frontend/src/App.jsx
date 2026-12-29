@@ -190,22 +190,25 @@ export function AppContent() {
         const isRecruiter = profile?.is_recruiter || isHR;
         const isInterviewer = profile?.is_interviewer || isRecruiter;
         const isEmployee = profile?.is_employee;
+        const canViewPayroll = profile?.can_view_payroll ?? isHR;
 
         setActiveTab((prev) => {
           // If already set to a tab that the user has permission to view, keep it
           if (prev) {
             if (prev === 'recruitment-pipeline' || prev === 'job-openings') return isRecruiter ? prev : (isEmployee ? 'salary-slips' : 'staff-feedback');
             if (prev === 'my-interviews') return isInterviewer ? prev : (isEmployee ? 'salary-slips' : 'staff-feedback');
-            if (prev === 'payroll-command' || prev === 'run-payroll' || prev === 'loans' || prev === 'onboarding-pipeline' || prev === 'exit-pipeline' || prev === 'templates' || prev === 'diagnostics') {
-              return isHR ? prev : (isEmployee ? 'salary-slips' : 'staff-feedback');
+            if (prev === 'run-payroll') return canViewPayroll ? prev : (isEmployee ? 'salary-slips' : 'staff-feedback');
+            if (prev === 'onboarding-pipeline' || prev === 'exit-pipeline' || prev === 'templates' || prev === 'diagnostics') {
+              return isHR ? prev : canViewPayroll ? 'payroll-command' : (isEmployee ? 'salary-slips' : 'staff-feedback');
             }
-            if (prev === 'salary-slips') return (isHR || isEmployee) ? prev : 'staff-feedback';
+            if (prev === 'salary-slips') return (canViewPayroll || isEmployee) ? prev : 'staff-feedback';
             return prev;
           }
 
           // Otherwise pick the best default for the user's role:
           if (isRecruiter) return 'recruitment-pipeline';
           if (isInterviewer) return 'my-interviews';
+          if (canViewPayroll) return 'payroll-command';
           if (isEmployee) return 'salary-slips';
           return 'staff-feedback';
         });
@@ -247,25 +250,33 @@ export function AppContent() {
   }, [selectedJob, searchQuery, selectedCompany]);
 
   // Load Payroll Data
+  const isHRStaff = !!(userProfile?.is_hr_admin || userProfile?.is_system_manager);
+  const canViewPayroll = userProfile?.can_view_payroll ?? isHRStaff;
+  const canPreparePayroll = userProfile?.can_prepare_payroll ?? isHRStaff;
+  const canViewLoans = userProfile?.can_view_loans ?? isHRStaff;
+  const canCreateLoans = userProfile?.can_create_loans ?? false; // Lending permissions, not payroll roles
+  const canDisburseLoans = userProfile?.can_disburse_loans ?? false;
+  const payrollRequest = React.useRef(0);
+  const [payrollError, setPayrollError] = useState('');
   const loadPayroll = useCallback(async () => {
+    const request = ++payrollRequest.current;
+    const none = Promise.resolve({ data: [] });
     setIsPayrollLoading(true);
-    try {
-      const [sumRes, slipsRes, loansRes, structuresRes] = await Promise.all([
-        payrollApi.getSummary(selectedCompany, month, year),
-        payrollApi.getSalarySlips(selectedCompany, month, year),
-        FEATURES.loans ? payrollApi.getActiveLoans(selectedCompany) : Promise.resolve({ data: [] }),
-        payrollApi.getRecentSalaryStructureAssignments(selectedCompany),
-      ]);
-      setPayrollSummary(sumRes.data);
-      setSalarySlips(slipsRes.data?.slips || []);
-      setActiveLoans(loansRes.data || []);
-      setRecentStructureAssignments(structuresRes.data || []);
-    } catch (err) {
-      console.error('Error loading payroll data', err);
-    } finally {
-      setIsPayrollLoading(false);
-    }
-  }, [selectedCompany, month, year]);
+    const [summary, slips, loans, structures] = await Promise.allSettled([
+      canViewPayroll ? payrollApi.getSummary(selectedCompany, month, year) : none,
+      payrollApi.getSalarySlips(selectedCompany, month, year),
+      FEATURES.loans && canViewLoans ? payrollApi.getActiveLoans(selectedCompany) : none,
+      canViewPayroll ? payrollApi.getRecentSalaryStructureAssignments(selectedCompany) : none,
+    ]);
+    if (request !== payrollRequest.current) return; // the company or month changed meanwhile
+    // Whatever was refused is emptied: figures of the previous company must not stay on screen.
+    setPayrollSummary(summary.value?.data || null);
+    setPayrollError(summary.reason?.message || '');
+    setSalarySlips(slips.value?.data?.slips || []);
+    setActiveLoans(loans.value?.data || []);
+    setRecentStructureAssignments(structures.value?.data || []);
+    setIsPayrollLoading(false);
+  }, [selectedCompany, month, year, canViewPayroll, canViewLoans]);
 
   // Load Diagnostics
   const loadDiagnostics = useCallback(async () => {
@@ -377,13 +388,14 @@ export function AppContent() {
       'recruitment-pipeline': isRecruiter, 'job-openings': isRecruiter,
       'my-interviews': isInterviewer,
       'offer-letters': true, // server scopes to own contract for non-HR
-      'salary-slips': isHR || isEmployee,
+      'salary-slips': canViewPayroll || isEmployee,
+      'payroll-command': canViewPayroll, 'run-payroll': canViewPayroll, 'loans': canViewLoans,
       'staff-feedback': true, 'my-feedback': true,
     };
     // Any other known tab is HR-only.
     const ok = activeTab in allowed ? allowed[activeTab] : (isHR || !VALID_TABS.includes(activeTab));
-    if (!ok) setActiveTab(isEmployee ? 'salary-slips' : 'staff-feedback');
-  }, [userProfile, activeTab]);
+    if (!ok) setActiveTab(canViewPayroll && !isHR ? 'payroll-command' : isEmployee ? 'salary-slips' : 'staff-feedback');
+  }, [userProfile, activeTab, canViewPayroll, canViewLoans]);
 
   // Which loader group each tab belongs to. The "initial load" effect below
   // skips the active tab's group because the tab effect already fetches it;
@@ -621,8 +633,8 @@ export function AppContent() {
 
   const handleExecutePayroll = async (comp, sDate, eDate, rules = {}) => {
     try {
-      const res = await payrollApi.runPayrollAndReport(comp, sDate, eDate, undefined, rules.eligibilitySnapshot, rules.acknowledgedExcluded || []);
-      addToast(res.message || 'Payroll completed!', 'success');
+      const res = await payrollApi.runPayrollAndReport(comp, sDate, eDate, undefined, rules.eligibilitySnapshot, rules.acknowledgedExcluded || [], rules.employees);
+      addToast(res.message || 'Draft payroll prepared.', res.data?.failed?.length ? 'warning' : 'success');
       loadPayroll();
       return res.data;
     } catch (err) {
@@ -700,7 +712,7 @@ export function AppContent() {
               ? [{ label: 'Add Candidate', run: () => setIsQuickAddOpen(true) }] : []),
             ...((userProfile?.is_hr_admin || userProfile?.is_system_manager) ? [
               { label: 'Quick Incentive', run: () => setIsQuickIncentiveOpen(true) },
-              ...(FEATURES.loans ? [{ label: 'New Loan Application', run: () => setIsLoanWizardOpen(true) }] : []),
+              ...(FEATURES.loans && canCreateLoans ? [{ label: 'New Loan Application', run: () => setIsLoanWizardOpen(true) }] : []),
             ] : []),
           ]}
         />
@@ -829,6 +841,8 @@ export function AppContent() {
           {activeTab === 'payroll-command' && (
             <PayrollDashboard
               summary={payrollSummary}
+              error={payrollError}
+              readOnly={!canPreparePayroll}
               isLoading={isPayrollLoading}
               month={month}
               year={year}
@@ -837,7 +851,7 @@ export function AppContent() {
               onRunPayroll={() => setActiveTab('run-payroll')}
               onQuickIncentive={() => setIsQuickIncentiveOpen(true)}
               onBulkIncentive={() => setIsBulkIncentiveOpen(true)}
-              onNewLoan={FEATURES.loans ? () => setIsLoanWizardOpen(true) : undefined}
+              onNewLoan={FEATURES.loans && canCreateLoans ? () => setIsLoanWizardOpen(true) : undefined}
               onViewSalarySlips={() => setActiveTab('salary-slips')}
               onAssignStructures={() => setActiveTab('salary-structures')}
               onViewReadiness={() => setActiveTab('diagnostics')}
@@ -865,6 +879,9 @@ export function AppContent() {
               onLaunchLoanWizard={() => setIsLoanWizardOpen(true)}
               company={selectedCompany}
               loans={activeLoans}
+              readOnly={!canPreparePayroll}
+              canCreate={canCreateLoans}
+              canDisburse={canDisburseLoans}
               isLoading={isPayrollLoading}
               onRefresh={loadPayroll}
             />
@@ -995,7 +1012,7 @@ export function AppContent() {
         isOpen={isLoanWizardOpen}
         onClose={() => setIsLoanWizardOpen(false)}
         onCreateLoan={handleCreateLoan}
-        onDisburseLoan={handleDisburseOnly}
+        onDisburseLoan={canDisburseLoans ? handleDisburseOnly : undefined}
         isSubmitting={isActionLoading}
       />}
 

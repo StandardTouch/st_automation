@@ -19,7 +19,14 @@ A click-minimized, responsive, modern HR operations web app built on top of ERPN
 
 ### Module B — Payroll & Loans
 - **Payroll Command Center**: Live metrics for readiness score (%), active loans, pending incentives, missing salary structure alerts, and processed payout totals.
-- **1-Click Run Payroll Wizard**: Step-by-step runner that creates and submits monthly salary slips, applies bonus entries, and deducts active loan installments with a comprehensive payout report.
+- **Run Payroll Wizard**: Prepares draft salary slips, holds negative salaries, excludes employees with a reason and pays them later in a supplementary payroll.
+- **Official payroll submission** (HR Manager and System Manager): shows the exact figures and the ledger preview, then submits the reviewed salary slips, books their loan repayments and the salary accrual, and reads everything back before saving. It is one database transaction: if anything fails, nothing is saved. Every attempt is kept in *Payroll Submission*. Paying the salaries stays a separate step in Desk.
+
+#### What official submission needs
+- Accounts for every salary component, a payroll payable account of type Payable and a default cost center in the company.
+- For payrolls with loan deductions: loan accounting switched on in the company, a Collection Offset Sequence in the company or loan product, and the loan accounts of the product. Without them the payroll is refused with the reason; payrolls without loan deductions are not affected.
+- The Frappe scheduler. When the daily jobs of Lending are behind, each overdue loan is brought up to date during the payroll, which takes seconds for each loan.
+- A worker for the `long` queue. Larger payrolls run there, for up to one hour, and the job waits visibly when no worker runs.
 - **Quick Bonus / Incentive**: 2-click bonus creation without navigating raw Frappe forms.
 - **Bulk Spreadsheet Bonus Entry**: Multi-row grid for adding month-end bonuses across multiple employees in seconds.
 - **3-Step Guided Loan Wizard**:
